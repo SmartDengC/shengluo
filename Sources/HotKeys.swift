@@ -10,7 +10,8 @@ struct Shortcut: Codable, Equatable, Sendable {
     static let defaults: [VoiceAction: Shortcut] = [
         .dictate: Shortcut(keyCode: UInt32(kVK_ANSI_D), modifiers: UInt32(optionKey | shiftKey), keyLabel: "D"),
         .translate: Shortcut(keyCode: UInt32(kVK_ANSI_T), modifiers: UInt32(optionKey | shiftKey), keyLabel: "T"),
-        .rewrite: Shortcut(keyCode: UInt32(kVK_ANSI_R), modifiers: UInt32(optionKey | shiftKey), keyLabel: "R")
+        .rewrite: Shortcut(keyCode: UInt32(kVK_ANSI_R), modifiers: UInt32(optionKey | shiftKey), keyLabel: "R"),
+        .ask: Shortcut(keyCode: UInt32(kVK_ANSI_A), modifiers: UInt32(optionKey | shiftKey), keyLabel: "A")
     ]
 
     var label: String {

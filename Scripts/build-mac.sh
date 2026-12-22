@@ -6,7 +6,8 @@ mkdir -p .build/tmp .build/module-cache dist
 export TMPDIR="$PWD/.build/tmp/"
 sdk="$(xcrun --sdk macosx --show-sdk-path)"
 staging="$PWD/.build/Shengluo.app"
-mkdir -p "$staging/Contents/MacOS"
+mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources/Prompts"
+cp Resources/Prompts/*.txt "$staging/Contents/Resources/Prompts/"
 cp Resources/Info.plist "$staging/Contents/Info.plist"
 
 for arch in arm64 x86_64; do

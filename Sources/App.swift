@@ -146,7 +146,8 @@ private final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
 
         let view = ResultView(
-            state: state, close: { [weak self] in self?.controller.dismiss() },
+            state: state, language: controller.recordingLanguage, languages: controller.settings.targetLanguages,
+            selectLanguage: { [weak self] in self?.controller.selectRecordingLanguage($0) }, close: { [weak self] in self?.controller.dismiss() },
             retry: { [weak self] in self?.controller.retryResult() },
             replace: { [weak self] in self?.controller.confirmReplacement() },
             settings: { [weak self] in
@@ -186,6 +187,9 @@ private final class PanelHostingView<Content: View>: NSHostingView<Content> {
 
 private struct ResultView: View {
     let state: VoiceController.Presentation
+    let language: TranslationLanguage?
+    let languages: [TranslationLanguage]
+    let selectLanguage: (TranslationLanguage) -> Void
     let close: () -> Void
     let retry: () -> Void
     let replace: () -> Void
@@ -210,6 +214,19 @@ private struct ResultView: View {
                 }
                 .font(.callout)
                 .foregroundStyle(.secondary)
+                if let language {
+                    Menu("翻译为 " + language.title) {
+                        ForEach(languages) { item in
+                            Button {
+                                selectLanguage(item)
+                            } label: {
+                                if item == language { Label(item.title, systemImage: "checkmark") }
+                                else { Text(item.title) }
+                            }
+                        }
+                    }
+                    .fixedSize()
+                }
             case .result(let result):
                 heading(result.title, icon: "waveform")
                 Text(result.detail).font(.callout).foregroundStyle(.secondary)
@@ -231,6 +248,10 @@ private struct ResultView: View {
                             Button(copied ? "已复制" : "复制") { copied = copyText(text) }
                         }
                         Spacer()
+                        if let url = result.searchURL {
+                            Button("在浏览器中搜索") { NSWorkspace.shared.open(url) }
+                                .buttonStyle(.borderedProminent)
+                        }
                         if let title = result.retryTitle { Button(title, action: retry) }
                         if result.canReplace { Button("替换选区", action: replace).buttonStyle(.borderedProminent) }
                         if result.needsSetup { Button("打开设置", action: settings).buttonStyle(.borderedProminent) }

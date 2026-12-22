@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @ObservedObject var controller: VoiceController
@@ -9,15 +10,19 @@ struct SettingsView: View {
     var body: some View {
         TabView {
             setup.tabItem { Label("通用", systemImage: "gearshape") }
+            LanguageSettings(settings: settings)
+                .tabItem { Label("语言", systemImage: "globe") }
+            ToneSettings(settings: settings)
+                .tabItem { Label("应用语气", systemImage: "text.bubble") }
             ShortcutSettings(controller: controller, settings: settings)
                 .tabItem { Label("快捷键", systemImage: "keyboard") }
             DictionarySettings(settings: settings)
                 .tabItem { Label("词典", systemImage: "book.closed") }
-            HistorySettings(settings: settings)
+            HistorySettings(controller: controller, settings: settings)
                 .tabItem { Label("历史", systemImage: "clock") }
         }
         .padding(12)
-        .frame(width: 560, height: 440)
+        .frame(width: 630, height: 495)
     }
 
     private var setup: some View {
@@ -52,9 +57,8 @@ struct SettingsView: View {
             BailianSettings(controller: controller, settings: settings)
             Section("语音输入") {
                 Toggle("智能听写", isOn: $settings.smartDictation)
-                Picker("翻译目标", selection: $settings.language) {
-                    ForEach(TranslationLanguage.allCases) { Text($0.title).tag($0) }
-                }
+                Toggle("提示音", isOn: $settings.soundEnabled)
+                TextField("个人风格", text: $settings.styleDescription, prompt: Text("例如保留口语语气，少用感叹号"))
             }
         }
         .formStyle(.grouped)
@@ -217,61 +221,110 @@ private struct ShortcutSettings: View {
 
 private struct DictionarySettings: View {
     @ObservedObject var settings: Preferences
-    @State private var selection: Int?
+    @State private var selected: String?
     @State private var draft = ""
+    @State private var query = ""
     @State private var message = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("词典").font(.title2.weight(.semibold))
-            Text("将人名、项目名和术语作为上下文发送给识别模型。").foregroundStyle(.secondary)
-            List(selection: $selection) {
-                ForEach(settings.terms.indices, id: \.self) { index in
-                    Text(settings.terms[index]).tag(index)
-                }
-            }
-            .border(.quaternary)
-            .onChange(of: selection) { _, current in
-                draft = current.map { settings.terms[$0] } ?? ""
-                message = ""
-            }
             HStack {
-                TextField("输入词条", text: $draft)
-                    .onSubmit(save)
-                Button(selection == nil ? "添加" : "更新", action: save)
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                if let selection {
-                    Button("新词条") { self.selection = nil }
-                    Button("删除", role: .destructive) {
-                        self.selection = nil
-                        settings.deleteTerms(IndexSet(integer: selection))
+                TextField("搜索词典", text: $query)
+                Button("导入 CSV…", action: importCSV)
+            }
+            Toggle("从回填后的听写纠正中学习术语", isOn: $settings.learnTerms)
+                .help("仅观察刚写入原输入框的文字，手动及自动词条均作为识别上下文。")
+            List {
+                Section("手动添加") {
+                    ForEach(filtered(settings.dictionary.manual), id: \.self) { word in
+                        HStack {
+                            Text(word)
+                            Spacer()
+                            Button("编辑") { selected = word; draft = word }
+                            Button("删除", role: .destructive) {
+                                settings.deleteTerm(word, automatic: false)
+                                if selected == word { clearEdit() }
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+                Section("自动添加") {
+                    ForEach(filtered(settings.dictionary.automatic), id: \.self) { word in
+                        HStack {
+                            Text(word)
+                            Spacer()
+                            Button("转为手动") { _ = settings.updateTerm(word) }
+                            Button("删除", role: .destructive) { settings.deleteTerm(word, automatic: true) }
+                        }
+                        .buttonStyle(.borderless)
                     }
                 }
             }
-            if !message.isEmpty { Text(message).foregroundStyle(.red) }
+            .border(.quaternary)
+            HStack {
+                TextField("输入词条", text: $draft).onSubmit(save)
+                Button(selected == nil ? "添加" : "更新", action: save)
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if selected != nil { Button("取消编辑", action: clearEdit) }
+            }
+            if !message.isEmpty { Text(message).foregroundStyle(.secondary) }
         }
         .padding(16)
     }
 
+    private func filtered(_ words: [String]) -> [String] {
+        query.isEmpty ? words : words.filter { $0.localizedCaseInsensitiveContains(query) }
+    }
+
+    private func clearEdit() {
+        selected = nil
+        draft = ""
+    }
+
     private func save() {
-        if settings.updateTerm(at: selection, with: draft) {
-            selection = nil
-            draft = ""
+        if settings.updateTerm(draft, replacing: selected) {
+            clearEdit()
             message = ""
         } else {
             message = "请输入一条未重复的词条，最多 120 个字符。"
         }
     }
+
+    private func importCSV() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.commaSeparatedText]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            message = "已导入 \(try settings.importTerms(text)) 个词条。"
+        } catch {
+            message = "无法导入 CSV。\(error.localizedDescription)"
+        }
+    }
 }
 
 private struct HistorySettings: View {
+    @ObservedObject var controller: VoiceController
     @ObservedObject var settings: Preferences
     @State private var copied: UUID?
+    @State private var message = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Toggle("在本机保留最近 7 天的文本", isOn: $settings.historyEnabled)
-                .help("关闭时清空本机历史。")
+            HStack {
+                Toggle("保留本机历史", isOn: $settings.historyEnabled)
+                    .help("关闭时清空本机文本和音频历史。")
+                Spacer()
+                Picker("保留时长", selection: $settings.historyRetention) {
+                    ForEach(HistoryRetention.allCases) { Text($0.title).tag($0) }
+                }
+                .frame(width: 215)
+                .disabled(!settings.historyEnabled)
+            }
+            Toggle("保留原始音频以便重试和导出", isOn: $settings.keepAudio)
+                .disabled(!settings.historyEnabled)
+                .help("选区改写和解释的重试还会暂存原选区。关闭可删除这些资料。")
             if settings.history.isEmpty {
                 ContentUnavailableView("暂无历史", systemImage: "clock")
                     .frame(maxHeight: .infinity)
@@ -282,6 +335,10 @@ private struct HistorySettings: View {
                             Text(entry.action.title).fontWeight(.semibold)
                             Text(entry.date.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary)
                             Spacer()
+                            if let url = settings.audio.location(for: entry) {
+                                Button("重试") { controller.retryHistory(entry) }.disabled(controller.activeAction != nil)
+                                Button("导出音频…") { export(url, entry: entry) }
+                            }
                             Button(copied == entry.id ? "已复制" : "复制") {
                                 if copyText(entry.text) { copied = entry.id }
                             }
@@ -293,14 +350,35 @@ private struct HistorySettings: View {
                         }
                         .buttonStyle(.borderless)
                         Text(entry.text).textSelection(.enabled).lineLimit(4)
+                        Picker("评分", selection: Binding(get: { entry.rating }, set: {
+                            settings.rateHistory(entry.id, rating: $0)
+                        })) {
+                            Text("未评分").tag(Int?.none)
+                            ForEach(1...5, id: \.self) { Text("\($0) 分").tag(Optional($0)) }
+                        }
+                        .fixedSize()
                     }
                     .padding(.vertical, 4)
                 }
                 .border(.quaternary)
             }
+            if !message.isEmpty { Text(message).foregroundStyle(.secondary) }
         }
         .padding(16)
         .onAppear { settings.pruneHistory() }
+    }
+
+    private func export(_ audio: URL, entry: HistoryEntry) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.wav]
+        panel.nameFieldStringValue = "声落-\(entry.id.uuidString.prefix(8)).wav"
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        do {
+            try Data(contentsOf: audio).write(to: destination, options: .atomic)
+            message = "已导出音频。"
+        } catch {
+            message = "导出失败。\(error.localizedDescription)"
+        }
     }
 }
 

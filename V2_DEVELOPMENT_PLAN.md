@@ -233,6 +233,12 @@ V1 改写只能对 `kAXTextFieldRole`/`kAXTextAreaRole`/`kAXComboBoxRole` 操作
 
 ---
 
+## 实现与自动化测试
+
+P0、P1、P2 和技术债务项已落地。请求使用百炼公开的 `asr_options.language`，自动模式省略该字段。历史音频默认关闭；重试有音频的历史项会原位更新结果。在语音问答中明确发起搜索后，可确认打开 Google 或 YouTube。
+
+运行 `./Scripts/test-mac.sh` 执行离线测试，覆盖选区 UTF-16 边界、提示词、百炼 429 退避、词典 CSV 与纠正、旧偏好迁移和历史音频清理。以下真机验收保持待验证。
+
 ## 验收标准
 
 在 V1 验收清单基础上，V2 新增：

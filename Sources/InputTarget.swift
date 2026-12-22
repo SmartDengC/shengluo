@@ -13,11 +13,13 @@ struct InputTarget {
     private let window: AXUIElement
     private let role: String
     private let value: String
-    private let range: NSRange
+    private let range: NSRange?
+    private let selectedText: String
 
-    var selection: String { (value as NSString).substring(with: range) }
+    var selection: String { selectedText }
+    var isEditable: Bool { range != nil }
 
-    static func capture() -> Focus {
+    static func capture(includeReadOnly: Bool = false) -> Focus {
         if IsSecureEventInputEnabled() { return .protected }
         guard AXIsProcessTrusted(),
               let runningApp = NSWorkspace.shared.frontmostApplication else { return .unknown }
@@ -30,22 +32,79 @@ struct InputTarget {
               let role = read(element, kAXRoleAttribute) as? String else { return .unknown }
 
         if isProtected(element) { return .protected }
-        guard [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role) else { return .safe(nil) }
-        guard let window = axElement(app, kAXFocusedWindowAttribute),
-              let value = read(element, kAXValueAttribute) as? String,
-              let range = selectedRange(element),
-              range.location >= 0, range.length >= 0,
-              range.location <= value.utf16.count, range.length <= value.utf16.count - range.location,
-              Range(range, in: value) != nil else { return .safe(nil) }
-        return .safe(InputTarget(pid: pid, element: element, window: window, role: role, value: value, range: range))
+        guard let window = axElement(app, kAXFocusedWindowAttribute) else { return .safe(nil) }
+        let editor = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role)
+        if editor, let value = read(element, kAXValueAttribute) as? String,
+           let range = selectedRange(element), let text = selectedText(in: value, range: range),
+           canSetText(element, role: role) {
+            return .safe(InputTarget(pid: pid, element: element, window: window, role: role,
+                                     value: value, range: range, selectedText: text))
+        }
+        guard includeReadOnly else { return .safe(nil) }
+
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        var provider: AXUIElement? = element
+        for _ in 0..<10 {
+            guard let current = provider else { break }
+            if let text = read(current, kAXSelectedTextAttribute) as? String, !text.isEmpty, !isProtected(current) {
+                return .safe(InputTarget(pid: pid, element: current, window: window, role: role,
+                                         value: "", range: nil, selectedText: text))
+            }
+            if CFEqual(current, window) { break }
+            provider = axElement(current, kAXParentAttribute)
+        }
+        return .safe(nil)
+    }
+
+    static func selectedText(in value: String, range: NSRange) -> String? {
+        guard let valid = validatedRange(range, in: value) else { return nil }
+        return String(value[valid])
+    }
+
+    private static func validatedRange(_ range: NSRange, in value: String) -> Range<String.Index>? {
+        let utf16 = value.utf16
+        let length = utf16.count
+        guard range.location >= 0, range.length >= 0, range.location <= length,
+              range.length <= length - range.location else { return nil }
+        let start = utf16.index(utf16.startIndex, offsetBy: range.location)
+        let end = utf16.index(start, offsetBy: range.length)
+        // Foundation may round a UTF-16 offset inside a surrogate pair to a whole character.
+        func boundary(_ index: String.UTF16View.Index) -> String.Index? {
+            if index != utf16.endIndex, (0xDC00...0xDFFF).contains(utf16[index]) { return nil }
+            return index.samePosition(in: value)
+        }
+        guard let lower = boundary(start), let upper = boundary(end) else { return nil }
+        return lower..<upper
     }
 
     func matches(_ current: InputTarget) -> Bool {
-        pid == current.pid && CFEqual(window, current.window) && CFEqual(element, current.element)
-            && range == current.range && value.utf16.elementsEqual(current.value.utf16)
+        isEditable && current.isEditable && pid == current.pid &&
+            CFEqual(window, current.window) && CFEqual(element, current.element) &&
+            range == current.range && value.utf16.elementsEqual(current.value.utf16)
+    }
+
+    func insertedText(_ text: String) -> InsertedText? {
+        Self.edit(value, range: range, with: text)
+    }
+
+    static func edit(_ value: String, range: NSRange?, with text: String) -> InsertedText? {
+        guard let range, let indices = validatedRange(range, in: value) else { return nil }
+        return InsertedText(prefix: String(value[..<indices.lowerBound]), inserted: text,
+                            suffix: String(value[indices.upperBound...]))
+    }
+
+    func currentValue() -> String? {
+        guard isEditable, Self.isFrontmost(pid), AXIsProcessTrusted() else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.15)
+        guard let focusedWindow = Self.axElement(app, kAXFocusedWindowAttribute), CFEqual(window, focusedWindow),
+              let focused = Self.axElement(app, kAXFocusedUIElementAttribute), CFEqual(element, focused),
+              !Self.isProtected(focused) else { return nil }
+        return Self.read(focused, kAXValueAttribute) as? String
     }
 
     func replace(with text: String) -> Bool {
+        guard let range else { return false }
         if Self.settable(element, kAXSelectedTextAttribute) {
             guard case .safe(let current?) = Self.capture(), matches(current),
                   Self.isFrontmost(pid) else { return false }
@@ -56,7 +115,7 @@ struct InputTarget {
               Self.settable(element, kAXValueAttribute),
               Self.settable(element, kAXSelectedTextRangeAttribute),
               case .safe(let confirmed?) = Self.capture(), matches(confirmed), Self.isFrontmost(pid) else { return false }
-        let replacement = (value as NSString).replacingCharacters(in: range, with: text)
+        guard let replacement = insertedText(text)?.value else { return false }
         guard AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, replacement as CFString) == .success else {
             return false
         }
@@ -110,6 +169,12 @@ struct InputTarget {
         var range = CFRange()
         guard AXValueGetValue(value as! AXValue, .cfRange, &range) else { return nil }
         return NSRange(location: range.location, length: range.length)
+    }
+
+    private static func canSetText(_ element: AXUIElement, role: String) -> Bool {
+        settable(element, kAXSelectedTextAttribute) ||
+            (role == kAXTextFieldRole && settable(element, kAXValueAttribute) &&
+             settable(element, kAXSelectedTextRangeAttribute))
     }
 
     private static func settable(_ element: AXUIElement, _ attribute: String) -> Bool {

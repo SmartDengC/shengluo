@@ -1,75 +1,176 @@
 import AppKit
 import Security
 
-struct HistoryEntry: Codable, Identifiable {
-    let id: UUID
-    let date: Date
-    let action: VoiceAction
-    let text: String
-}
-
 @MainActor
 final class Preferences: ObservableObject {
     @Published var workspace: String { didSet { defaults.set(workspace, forKey: "workspace") } }
     @Published var smartDictation: Bool { didSet { defaults.set(smartDictation, forKey: "smartDictation") } }
-    @Published var language: TranslationLanguage { didSet { defaults.set(language.rawValue, forKey: "language") } }
-    @Published private(set) var terms: [String] { didSet { defaults.set(terms, forKey: "terms") } }
+    @Published var soundEnabled: Bool { didSet { defaults.set(soundEnabled, forKey: "soundEnabled") } }
+    @Published var learnTerms: Bool { didSet { defaults.set(learnTerms, forKey: "learnTerms") } }
+    @Published var sourceLanguage: TranslationLanguage? { didSet { persist(sourceLanguage, as: "sourceLanguage") } }
+    @Published var styleDescription: String { didSet { defaults.set(styleDescription, forKey: "styleDescription") } }
+    @Published var languageVariants: [String: String] { didSet { persist(languageVariants, as: "languageVariants") } }
+    @Published private(set) var appTones: [String: AppTone] { didSet { persist(appTones, as: "appTones") } }
+    @Published private(set) var recentApps: [AppIdentity] { didSet { persist(recentApps, as: "recentApps") } }
+    @Published private(set) var targetLanguages: [TranslationLanguage] { didSet { persist(targetLanguages, as: "targetLanguages") } }
+    @Published private(set) var language: TranslationLanguage { didSet { defaults.set(language.rawValue, forKey: "language") } }
+    @Published private(set) var dictionary: DictionaryTerms { didSet { persist(dictionary, as: "dictionary") } }
     @Published private(set) var history: [HistoryEntry] { didSet { persist(history, as: "history") } }
     @Published private(set) var shortcuts: [VoiceAction: Shortcut] { didSet { persist(shortcuts, as: "shortcuts") } }
     @Published var historyEnabled: Bool {
         didSet {
             defaults.set(historyEnabled, forKey: "historyEnabled")
-            if !historyEnabled { history = [] }
+            pruneHistory()
+        }
+    }
+    @Published var historyRetention: HistoryRetention {
+        didSet {
+            defaults.set(historyRetention.rawValue, forKey: "historyRetention")
+            pruneHistory()
+        }
+    }
+    @Published var keepAudio: Bool {
+        didSet {
+            defaults.set(keepAudio, forKey: "keepAudio")
+            pruneHistory()
         }
     }
 
-    private let defaults = UserDefaults.standard
+    let audio: HistoryAudio
+    private let defaults: UserDefaults
 
-    init() {
+    struct AppIdentity: Codable, Identifiable, Equatable {
+        let id: String
+        let name: String
+    }
+
+    init(defaults: UserDefaults = .standard, audio: HistoryAudio = HistoryAudio()) {
+        self.defaults = defaults
+        self.audio = audio
+        func read<T: Decodable>(_ type: T.Type, _ key: String) -> T? {
+            defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(type, from: $0) }
+        }
         workspace = defaults.string(forKey: "workspace") ?? ""
         smartDictation = defaults.object(forKey: "smartDictation") as? Bool ?? true
-        language = TranslationLanguage(rawValue: defaults.string(forKey: "language") ?? "") ?? .english
-        terms = defaults.stringArray(forKey: "terms") ?? []
+        soundEnabled = defaults.object(forKey: "soundEnabled") as? Bool ?? true
+        learnTerms = defaults.object(forKey: "learnTerms") as? Bool ?? true
+        sourceLanguage = read(TranslationLanguage.self, "sourceLanguage")
+        styleDescription = defaults.string(forKey: "styleDescription") ?? ""
+        languageVariants = read([String: String].self, "languageVariants") ?? [:]
+        appTones = read([String: AppTone].self, "appTones") ?? AppTone.defaults
+        recentApps = read([AppIdentity].self, "recentApps") ?? []
+        let legacy = TranslationLanguage(rawValue: defaults.string(forKey: "language") ?? "") ?? .english
+        let targets = read([TranslationLanguage].self, "targetLanguages") ?? []
+        targetLanguages = targets.isEmpty ? [legacy, legacy == .chinese ? .english : .chinese] : targets
+        language = targets.isEmpty || targets.contains(legacy) ? legacy : targets[0]
+        dictionary = read(DictionaryTerms.self, "dictionary")
+            ?? DictionaryTerms(manual: defaults.stringArray(forKey: "terms") ?? [])
         historyEnabled = defaults.object(forKey: "historyEnabled") as? Bool ?? true
-        history = defaults.data(forKey: "history").flatMap { try? JSONDecoder().decode([HistoryEntry].self, from: $0) } ?? []
-        let stored = defaults.data(forKey: "shortcuts").flatMap {
-            try? JSONDecoder().decode([VoiceAction: Shortcut].self, from: $0)
-        } ?? [:]
-        shortcuts = Shortcut.defaults.merging(stored) { _, custom in custom }
+        historyRetention = HistoryRetention(rawValue: defaults.string(forKey: "historyRetention") ?? "") ?? .week1
+        keepAudio = defaults.bool(forKey: "keepAudio")
+        history = read([HistoryEntry].self, "history") ?? []
+        shortcuts = Shortcut.defaults.merging(read([VoiceAction: Shortcut].self, "shortcuts") ?? [:]) { _, custom in custom }
         pruneHistory()
     }
 
-    func updateTerm(at index: Int?, with value: String) -> Bool {
-        let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty, value.count <= 120, value.rangeOfCharacter(from: .newlines) == nil,
-              !terms.enumerated().contains(where: { $0.offset != index && $0.element == value }) else { return false }
-        if let index, terms.indices.contains(index) {
-            terms[index] = value
-        } else {
-            terms.append(value)
-        }
+    func noteApp(_ identity: AppIdentity) {
+        guard identity.id != Bundle.main.bundleIdentifier, recentApps.first != identity else { return }
+        recentApps = Array(([identity] + recentApps.filter { $0.id != identity.id }).prefix(20))
+    }
+
+    func setTone(_ tone: AppTone?, for appID: String) {
+        appTones[appID] = tone
+    }
+
+    func textStyle(for appID: String?) -> TextStyle {
+        TextStyle(tone: appID.flatMap { appTones[$0] }, description: styleDescription,
+                  chinese: languageVariants["zh"] ?? "简体中文", english: languageVariants["en"] ?? "美式英语")
+    }
+
+    func setTargets(_ targets: [TranslationLanguage]) {
+        guard let first = targets.first else { return }
+        targetLanguages = targets
+        language = first
+    }
+
+    func selectTarget(_ language: TranslationLanguage) {
+        if targetLanguages.contains(language) { self.language = language }
+    }
+
+    func updateTerm(_ word: String, replacing old: String? = nil) -> Bool {
+        var updated = dictionary
+        guard updated.upsertManual(word, replacing: old) else { return false }
+        dictionary = updated
         return true
     }
 
-    func deleteTerms(_ offsets: IndexSet) { terms.remove(atOffsets: offsets) }
+    func learnTerm(_ word: String) {
+        guard learnTerms else { return }
+        var updated = dictionary
+        if updated.addAutomatic(word) { dictionary = updated }
+    }
+
+    func deleteTerm(_ word: String, automatic: Bool) {
+        if automatic { dictionary.automatic.removeAll { $0 == word } }
+        else { dictionary.manual.removeAll { $0 == word } }
+    }
+
+    func importTerms(_ text: String) throws -> Int {
+        let words = try DictionaryCSV.firstColumn(text)
+        return dictionary.importManual(words)
+    }
 
     func setShortcut(_ shortcut: Shortcut, for action: VoiceAction) { shortcuts[action] = shortcut }
 
-    func record(_ text: String, as action: VoiceAction) {
-        guard historyEnabled else { return }
+    @discardableResult
+    func record(_ text: String, request: VoiceRequest, audio data: Data?, updating id: UUID?) -> Bool {
+        guard historyEnabled else { return false }
         pruneHistory()
-        history.insert(HistoryEntry(id: UUID(), date: .now, action: action, text: text), at: 0)
+        if let id {
+            guard let index = history.firstIndex(where: { $0.id == id }),
+                  audio.location(for: history[index]) != nil else { return false }
+            history[index].text = text
+            return true
+        }
+        var entry = HistoryEntry(id: UUID(), date: .now, action: request.action, text: text)
+        var retained = true
+        if keepAudio, let data {
+            do {
+                entry.audioFile = try audio.save(data, id: entry.id)
+                entry.request = request
+            } catch {
+                retained = false
+                Diagnostics.record("history audio_save_failure")
+            }
+        }
+        history.insert(entry, at: 0)
+        return retained
     }
 
-    func deleteHistory(_ id: UUID) { history.removeAll { $0.id == id } }
+    func rateHistory(_ id: UUID, rating: Int?) {
+        guard rating.map({ (1...5).contains($0) }) ?? true,
+              let index = history.firstIndex(where: { $0.id == id }) else { return }
+        history[index].rating = rating
+    }
 
-    func pruneHistory() {
-        let cutoff = Date.now.addingTimeInterval(-7 * 86_400)
-        if !historyEnabled {
-            if !history.isEmpty { history = [] }
-        } else if history.contains(where: { $0.date <= cutoff }) {
-            history.removeAll { $0.date <= cutoff }
+    func deleteHistory(_ id: UUID) {
+        history.removeAll { $0.id == id }
+        pruneHistory()
+    }
+
+    func pruneHistory(at now: Date = .now) {
+        let cutoff = historyRetention.cutoff(at: now)
+        var retained = historyEnabled ? history.filter { entry in cutoff.map { entry.date > $0 } ?? true } : []
+        for index in retained.indices where retained[index].audioFile != nil {
+            if !keepAudio || audio.location(for: retained[index]) == nil {
+                retained[index].audioFile = nil
+                retained[index].request = nil
+            }
         }
+        if retained.count != history.count || zip(retained, history).contains(where: { $0.audioFile != $1.audioFile }) {
+            history = retained
+        }
+        audio.prune(keeping: Set(retained.compactMap(\.audioFile)))
     }
 
     private func persist(_ value: some Encodable, as key: String) {

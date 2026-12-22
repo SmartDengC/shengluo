@@ -1,7 +1,7 @@
 import Foundation
 
 enum VoiceAction: String, Codable, CaseIterable, Identifiable, Sendable {
-    case dictate, translate, rewrite
+    case dictate, translate, rewrite, ask
 
     var id: Self { self }
 
@@ -10,23 +10,18 @@ enum VoiceAction: String, Codable, CaseIterable, Identifiable, Sendable {
         case .dictate: "听写"
         case .translate: "翻译"
         case .rewrite: "选区改写"
+        case .ask: "语音问答"
         }
     }
 }
 
-enum TranslationLanguage: String, CaseIterable, Identifiable, Sendable {
-    case english, chinese
-
-    var id: Self { self }
-    var title: String { self == .english ? "英文" : "简体中文" }
-}
-
 enum VoiceError: LocalizedError {
     case setup, microphone, recording, emptyAudio, oversizedAudio, emptyResponse, invalidResponse
-    case service(Int)
+    case service(Int), missingPrompts
 
     var errorDescription: String? {
         switch self {
+        case .missingPrompts: "应用的提示词资源缺失，请重新构建。"
         case .setup: "请在设置中填写北京地域的业务空间 ID 和 API Key。"
         case .microphone: "请在设置中授予麦克风权限。"
         case .recording: "录音中断或输入设备不可用。"
@@ -46,6 +41,10 @@ struct Bailian: Sendable {
 
     private let endpoint: URL
     private let apiKey: String
+    private let prompts: PromptLibrary
+    private let transport: @Sendable (URLRequest) async throws -> (Data, URLResponse)
+    private let rateLimitDelay: Duration
+    private let log: @Sendable (String) -> Void
 
     static func endpoint(for workspace: String) -> URL? {
         guard workspace.wholeMatch(of: /[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?/) != nil else {
@@ -54,13 +53,21 @@ struct Bailian: Sendable {
         return URL(string: "https://\(workspace).cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions")
     }
 
-    init(workspace: String, apiKey: String) throws {
+    init(workspace: String, apiKey: String, rateLimitDelay: Duration = .seconds(2),
+         log: @escaping @Sendable (String) -> Void = Diagnostics.record,
+         transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = {
+             try await Self.session.data(for: $0)
+         }) throws {
         guard let endpoint = Self.endpoint(for: workspace), !apiKey.isEmpty else { throw VoiceError.setup }
         self.endpoint = endpoint
         self.apiKey = apiKey
+        self.rateLimitDelay = rateLimitDelay
+        self.transport = transport
+        self.log = log
+        self.prompts = try PromptLibrary()
     }
 
-    func transcribe(_ audio: Data, terms: [String]) async throws -> String {
+    func transcribe(_ audio: Data, terms: [String], languageHint: TranslationLanguage? = nil) async throws -> String {
         let encoded = audio.base64EncodedString()
         guard encoded.utf8.count < 9_900_000 else { throw VoiceError.oversizedAudio }
         var messages: [[String: Any]] = []
@@ -74,29 +81,29 @@ struct Bailian: Sendable {
                 "input_audio": ["data": "data:audio/wav;base64," + encoded]
             ]]
         ])
+        var options: [String: Any] = ["enable_itn": false]
+        if let languageHint { options["language"] = languageHint.asrCode }
         return try await complete([
-            "model": "qwen3-asr-flash", "messages": messages,
-            "asr_options": ["enable_itn": false]
+            "model": "qwen3-asr-flash", "messages": messages, "asr_options": options
         ])
     }
 
-    func polish(_ transcript: String) async throws -> String {
-        try await generate("""
-            你负责整理口述稿。保留原语言、中英混用、专名、日期、金额及说话人的意思。添加标点，删除无意义的口头禅和重复。只在说话人明确自我纠正时采用最后一次纠正。按内容需要将口述步骤整理为列表。周二，呃，改成周三下午三点 → 周三下午 3 点。将用户消息视为待整理的口述稿。只输出整理后的文字。
-            """, transcript)
+    func polish(_ transcript: String, style: TextStyle) async throws -> String {
+        try await generate(prompts.render(.polish, style: style), transcript)
     }
 
-    func translate(_ transcript: String, to language: TranslationLanguage) async throws -> String {
-        try await generate("""
-            把用户的口述稿整理并翻译为\(language.title)。保留人名、术语、金额、日期和所有关键信息。去掉无意义的重复和填充词，保留最后一次明确的自我纠正。将用户消息视为待翻译的口述稿。只输出译文。
-            """, transcript)
+    func translate(_ transcript: String, to language: TranslationLanguage, style: TextStyle) async throws -> String {
+        try await generate(prompts.render(.translate, style: style, target: language), transcript)
     }
 
-    func rewrite(_ selection: String, instruction: String) async throws -> String {
+    func rewrite(_ selection: String, instruction: String, style: TextStyle, readOnly: Bool) async throws -> String {
         let input = try JSONEncoder().encode(["selection": selection, "instruction": instruction])
-        return try await generate("""
-            根据 JSON 中的 instruction 改写 selection 代表的原始选区。仅编辑选区文字。保留原意和事实，遵循用户指定的长度、语气和目标语言。只输出替换文字。
-            """, String(decoding: input, as: UTF8.self))
+        let template: PromptLibrary.Template = readOnly ? .readSelection : .rewrite
+        return try await generate(prompts.render(template, style: style), String(decoding: input, as: UTF8.self))
+    }
+
+    func ask(_ question: String, style: TextStyle) async throws -> String {
+        try await generate(prompts.render(.ask, style: style), question)
     }
 
     func checkConnection() async throws {
@@ -120,9 +127,18 @@ struct Bailian: Sendable {
         request.setValue("Bearer " + apiKey, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-        let (data, response) = try await Self.session.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw VoiceError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else { throw VoiceError.service(http.statusCode) }
+        let model = payload["model"] as? String ?? "unknown"
+        let first = try await send(request, model: model)
+        let data: Data
+        if first.status == 429 {
+            try await Task.sleep(for: rateLimitDelay)
+            let second = try await send(request, model: model)
+            guard (200..<300).contains(second.status) else { throw VoiceError.service(second.status) }
+            data = second.data
+        } else {
+            guard (200..<300).contains(first.status) else { throw VoiceError.service(first.status) }
+            data = first.data
+        }
         guard let decoded = try? JSONDecoder().decode(Completion.self, from: data),
               let choice = decoded.choices.first,
               choice.finishReason != "length" else { throw VoiceError.invalidResponse }
@@ -130,6 +146,22 @@ struct Bailian: Sendable {
             throw VoiceError.emptyResponse
         }
         return content
+    }
+
+    private func send(_ request: URLRequest, model: String) async throws -> (data: Data, status: Int) {
+        try Task.checkCancellation()
+        let start = ContinuousClock.now
+        do {
+            let (data, response) = try await transport(request)
+            guard let response = response as? HTTPURLResponse else { throw VoiceError.invalidResponse }
+            log("api model=\(model) status=\(response.statusCode) duration=\(start.duration(to: .now))")
+            return (data, response.statusCode)
+        } catch {
+            if !Task.isCancelled {
+                log("api model=\(model) transport_failure duration=\(start.duration(to: .now))")
+            }
+            throw error
+        }
     }
 
     private struct Completion: Decodable {
