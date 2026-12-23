@@ -15,7 +15,7 @@ struct Shengluo {
 }
 
 @MainActor
-private final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let controller = VoiceController()
     private var statusItem: NSStatusItem?
     private var panel: NSPanel?
@@ -50,7 +50,14 @@ private final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate
         controller.shutdown()
     }
 
-    private func installMenu() {
+    func installMenu() {
+        let mainMenu = NSMenu()
+        let editMenu = NSMenu(title: "编辑")
+        // A nil target routes Paste to the key window's focused field editor.
+        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        mainMenu.addItem(withTitle: "编辑", action: nil, keyEquivalent: "").submenu = editMenu
+        NSApp.mainMenu = mainMenu
+
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         let menu = NSMenu()
         menu.delegate = self

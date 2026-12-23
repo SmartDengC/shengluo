@@ -73,17 +73,20 @@ final class HotKeys {
                 return keys.receive(signature: signature, id: id, down: down)
             }
         }, types.count, types, Unmanaged.passUnretained(self).toOpaque(), &handler)
-        guard status == noErr else { throw Failure(label: "全局快捷键", status: status) }
+        guard status == noErr else { throw Failure.registration(label: "全局快捷键", status: status) }
     }
 
     func register(_ command: Command, shortcut: Shortcut) throws {
+        guard shortcut.keyCode != UInt32(kVK_ANSI_V) || shortcut.modifiers != UInt32(cmdKey) else {
+            throw Failure.reservedPaste
+        }
         nextID += 1
         var reference: EventHotKeyRef?
         let status = RegisterEventHotKey(
             shortcut.keyCode, shortcut.modifiers, EventHotKeyID(signature: Self.signature, id: nextID),
             GetApplicationEventTarget(), UInt32(kEventHotKeyExclusive), &reference
         )
-        guard status == noErr, let reference else { throw Failure(label: shortcut.label, status: status) }
+        guard status == noErr, let reference else { throw Failure.registration(label: shortcut.label, status: status) }
         unregister(command)
         registrations[command] = (nextID, reference)
     }
@@ -112,9 +115,17 @@ final class HotKeys {
         return noErr
     }
 
-    private struct Failure: LocalizedError {
-        let label: String
-        let status: OSStatus
-        var errorDescription: String? { "无法注册 \(label)（\(status)），请检查系统或其他应用的快捷键。" }
+    private enum Failure: LocalizedError {
+        case registration(label: String, status: OSStatus)
+        case reservedPaste
+
+        var errorDescription: String? {
+            switch self {
+            case .registration(let label, let status):
+                "无法注册 \(label)（\(status)），请检查系统或其他应用的快捷键。"
+            case .reservedPaste:
+                "⌘V 保留给粘贴，请选择其他快捷键。"
+            }
+        }
     }
 }
