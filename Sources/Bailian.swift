@@ -132,10 +132,16 @@ struct Bailian: Sendable {
         if first.status == 429 {
             try await Task.sleep(for: rateLimitDelay)
             let second = try await send(request, model: model)
-            guard (200..<300).contains(second.status) else { throw VoiceError.service(second.status) }
+            guard (200..<300).contains(second.status) else {
+                log("api_error status=\(second.status) body=\(String(decoding: second.data, as: UTF8.self))")
+                throw VoiceError.service(second.status)
+            }
             data = second.data
         } else {
-            guard (200..<300).contains(first.status) else { throw VoiceError.service(first.status) }
+            guard (200..<300).contains(first.status) else {
+                log("api_error status=\(first.status) body=\(String(decoding: first.data, as: UTF8.self))")
+                throw VoiceError.service(first.status)
+            }
             data = first.data
         }
         guard let decoded = try? JSONDecoder().decode(Completion.self, from: data),
