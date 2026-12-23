@@ -47,6 +47,9 @@ struct Bailian: Sendable {
     private let log: @Sendable (String) -> Void
 
     static func endpoint(for workspace: String) -> URL? {
+        if workspace.contains(".") {
+            return URL(string: "https://\(workspace)/compatible-mode/v1/chat/completions")
+        }
         guard workspace.wholeMatch(of: /[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?/) != nil else {
             return nil
         }

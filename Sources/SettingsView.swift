@@ -87,7 +87,7 @@ private struct BailianSettings: View {
 
     var body: some View {
         Section("百炼 · 华北 2（北京）") {
-            TextField("业务空间 ID", text: $workspace)
+            TextField("业务空间 ID（或输入 dashscope.aliyuncs.com）", text: $workspace)
             SecureField("API Key", text: $key, prompt: Text("留空以保留已保存的密钥"))
             HStack {
                 Button("保存") { save() }
