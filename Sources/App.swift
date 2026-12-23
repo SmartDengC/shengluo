@@ -15,6 +15,7 @@ struct Shengluo {
 }
 
 @MainActor
+// Keep internal so tests can call installMenu() through @testable import Shengluo.
 final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let controller = VoiceController()
     private var statusItem: NSStatusItem?
