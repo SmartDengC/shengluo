@@ -114,7 +114,6 @@ struct Bailian: Sendable {
         try await complete([
             "model": "qwen-flash",
             "messages": [["role": "system", "content": prompt], ["role": "user", "content": input]],
-            "enable_thinking": false,
             "max_tokens": maxTokens
         ])
     }
