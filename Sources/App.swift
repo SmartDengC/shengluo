@@ -118,6 +118,7 @@ final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             window.title = "声落设置"
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.isReleasedWhenClosed = false
+            window.canHide = false
             window.center()
             settingsWindow = window
         }
