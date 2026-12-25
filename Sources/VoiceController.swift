@@ -205,7 +205,13 @@ final class VoiceController: ObservableObject {
         activeAction = action
         if let captured, captured.isEditable, action != .ask {
             target = captured
-            observer = captured.observeChanges { [weak self] in self?.invalidateTarget() }
+            observer = captured.observeChanges { [weak self] in
+                guard let self, let target = self.target else { return }
+                if case .safe(let current?) = InputTarget.capture(), target.matches(current) { return }
+                self.invalidateTarget()
+            }
+        } else if action == .dictate || action == .translate {
+            Diagnostics.record("input_target_unavailable")
         }
         monitorFocus()
         let token = generation
@@ -298,7 +304,7 @@ final class VoiceController: ObservableObject {
     func confirmReplacement() {
         guard case .result(var result) = presentation, result.canReplace,
               let text = result.text else { return }
-        let replaced = writeToTarget(text)
+        let replaced = target?.replace(with: text) == true
         resetSession()
         result.title = replaced ? "已替换选区" : "改写结果"
         result.detail = replaced ? "已将改写写入原输入框。" : "原选区已变化或无法写入，可复制结果。"
@@ -331,6 +337,7 @@ final class VoiceController: ObservableObject {
     }
 
     private func invalidateTarget() {
+        if target != nil { Diagnostics.record("input_target_changed") }
         target = nil
         observer?.stop()
         observer = nil
@@ -386,9 +393,9 @@ final class VoiceController: ObservableObject {
                             self.presentation = .busy("正在整理", "按 Esc 取消")
                             let polished = try await client.polish(text, style: request.style)
                             guard self.generation == token else { return }
-                            self.deliver(polished, request: request, started: started)
+                            await self.deliver(polished, request: request, started: started)
                         } else {
-                            self.deliver(text, request: request, started: started)
+                            await self.deliver(text, request: request, started: started)
                         }
                         return
                     case .translate:
@@ -397,7 +404,7 @@ final class VoiceController: ObservableObject {
                         next = .rewrite(instruction: text)
                     case .ask:
                         if let url = VoiceSearch.url(for: text) {
-                            self.deliver(text, request: request, started: started, searchURL: url)
+                            await self.deliver(text, request: request, started: started, searchURL: url)
                             return
                         }
                         next = .ask(text)
@@ -421,11 +428,11 @@ final class VoiceController: ObservableObject {
                     return
                 }
                 guard self.generation == token else { return }
-                self.deliver(text, request: request, started: started)
+                await self.deliver(text, request: request, started: started)
             } catch {
                 guard self.generation == token else { return }
                 if request.action == .dictate, let transcript {
-                    self.deliver(transcript, request: request, started: started, note: "智能整理失败，已保留原始转写。")
+                    await self.deliver(transcript, request: request, started: started, note: "智能整理失败，已保留原始转写。")
                     return
                 }
                 let pending = Retry(request: request, work: next, audio: self.sessionAudio, historyID: self.historyID)
@@ -471,7 +478,7 @@ final class VoiceController: ObservableObject {
     }
 
     private func deliver(_ text: String, request: VoiceRequest, started: ContinuousClock.Instant,
-                         note: String? = nil, searchURL: URL? = nil) {
+                         note: String? = nil, searchURL: URL? = nil) async {
         let duration = started.duration(to: .now).components
         let seconds = Double(duration.seconds) + Double(duration.attoseconds) / 1e18
         let elapsed = String(format: "用时 %.1f 秒", seconds)
@@ -493,7 +500,16 @@ final class VoiceController: ObservableObject {
         }
 
         let canInsert = update == nil && (request.action == .dictate || request.action == .translate)
-        let inserted = canInsert && writeToTarget(text, learn: request.action == .dictate)
+        let token = generation
+        var inserted = false
+        if canInsert, let target {
+            inserted = await target.insert(text)
+            guard generation == token else { return }
+            if !inserted { Diagnostics.record("input_write_failed") }
+            if inserted, request.action == .dictate, settings.learnTerms {
+                corrections.begin(target: target, inserted: text) { [weak self] word in self?.settings.learnTerm(word) }
+            }
+        }
         resetSession()
         let status: String
         if searchURL != nil { status = "语音搜索" }
@@ -505,14 +521,6 @@ final class VoiceController: ObservableObject {
         presentation = .result(Result(title: status, detail: detail,
                                       text: inserted && note == nil && audioWarning == nil ? nil : text,
                                       searchURL: searchURL))
-    }
-
-    private func writeToTarget(_ text: String, learn: Bool = false) -> Bool {
-        guard let target, target.replace(with: text) else { return false }
-        if learn, settings.learnTerms {
-            corrections.begin(target: target, inserted: text) { [weak self] word in self?.settings.learnTerm(word) }
-        }
-        return true
     }
 
     private func sound(_ name: String) {

@@ -16,7 +16,7 @@ struct Shengluo {
 
 @MainActor
 // Keep internal so tests can call installMenu() through @testable import Shengluo.
-final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private let controller = VoiceController()
     private var statusItem: NSStatusItem?
     private var panel: NSPanel?
@@ -53,10 +53,27 @@ final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func installMenu() {
         let mainMenu = NSMenu()
+        let appMenu = NSMenu(title: "声落")
+        addItem("设置…", action: #selector(openSettings), key: ",", to: appMenu)
+        appMenu.addItem(.separator())
+        addItem("退出声落", action: #selector(NSApplication.terminate(_:)), key: "q", target: NSApp, to: appMenu)
+        mainMenu.addItem(withTitle: "声落", action: nil, keyEquivalent: "").submenu = appMenu
+
         let editMenu = NSMenu(title: "编辑")
-        // A nil target routes Paste to the key window's focused field editor.
+        // Nil targets route editing commands to the focused responder.
+        editMenu.addItem(withTitle: "撤销", action: NSSelectorFromString("undo:"), keyEquivalent: "z")
+        let redo = editMenu.addItem(withTitle: "重做", action: NSSelectorFromString("redo:"), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "全选", action: #selector(NSResponder.selectAll(_:)), keyEquivalent: "a")
         mainMenu.addItem(withTitle: "编辑", action: nil, keyEquivalent: "").submenu = editMenu
+
+        let windowMenu = NSMenu(title: "窗口")
+        windowMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        mainMenu.addItem(withTitle: "窗口", action: nil, keyEquivalent: "").submenu = windowMenu
         NSApp.mainMenu = mainMenu
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -129,11 +146,19 @@ final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             window.canHide = false
             window.hidesOnDeactivate = false
             window.collectionBehavior = [.moveToActiveSpace]
+            window.delegate = self
             window.center()
             settingsWindow = window
         }
+        NSApp.setActivationPolicy(.regular)
         NSApp.activate()
+        if settingsWindow?.isMiniaturized == true { settingsWindow?.deminiaturize(nil) }
         settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === settingsWindow else { return }
+        NSApp.setActivationPolicy(.accessory)
     }
 
     private func display(_ state: VoiceController.Presentation) {

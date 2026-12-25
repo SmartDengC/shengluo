@@ -37,6 +37,20 @@ struct Shortcut: Codable, Equatable, Sendable {
         controlKey | optionKey | cmdKey | shiftKey
     ].map(UInt32.init)
 
+    var reservedAction: String? {
+        switch (Int(keyCode), Int(modifiers)) {
+        case (kVK_ANSI_Q, cmdKey): "退出声落"
+        case (kVK_ANSI_Comma, cmdKey): "打开设置"
+        case (kVK_ANSI_W, cmdKey): "关闭窗口"
+        case (kVK_ANSI_A, cmdKey): "全选"
+        case (kVK_ANSI_X, cmdKey): "剪切"
+        case (kVK_ANSI_C, cmdKey): "复制"
+        case (kVK_ANSI_V, cmdKey): "粘贴"
+        case (kVK_ANSI_Z, cmdKey): "撤销"
+        case (kVK_ANSI_Z, cmdKey | shiftKey): "重做"
+        default: nil
+        }
+    }
 }
 
 @MainActor
@@ -77,8 +91,8 @@ final class HotKeys {
     }
 
     func register(_ command: Command, shortcut: Shortcut) throws {
-        guard shortcut.keyCode != UInt32(kVK_ANSI_V) || shortcut.modifiers != UInt32(cmdKey) else {
-            throw Failure.reservedPaste
+        if let action = shortcut.reservedAction {
+            throw Failure.reservedShortcut(label: shortcut.label, action: action)
         }
         nextID += 1
         var reference: EventHotKeyRef?
@@ -117,14 +131,14 @@ final class HotKeys {
 
     private enum Failure: LocalizedError {
         case registration(label: String, status: OSStatus)
-        case reservedPaste
+        case reservedShortcut(label: String, action: String)
 
         var errorDescription: String? {
             switch self {
             case .registration(let label, let status):
                 "无法注册 \(label)（\(status)），请检查系统或其他应用的快捷键。"
-            case .reservedPaste:
-                "⌘V 保留给粘贴，请选择其他快捷键。"
+            case .reservedShortcut(let label, let action):
+                "\(label) 保留给\(action)，请选择其他快捷键。"
             }
         }
     }

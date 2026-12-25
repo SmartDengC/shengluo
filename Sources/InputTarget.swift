@@ -15,6 +15,8 @@ struct InputTarget {
     private let value: String
     private let range: NSRange?
     private let selectedText: String
+    private let allowsPaste: Bool
+    private static var pasteInProgress = false
 
     var selection: String { selectedText }
     var isEditable: Bool { range != nil }
@@ -40,11 +42,16 @@ struct InputTarget {
         if isProtected(element) { return .protected }
         guard let window = axElement(app, kAXFocusedWindowAttribute) else { return .safe(nil) }
         let editor = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role)
-        if editor, let value = read(element, kAXValueAttribute) as? String,
-           let range = selectedRange(element), let text = selectedText(in: value, range: range),
-           canSetText(element, role: role) {
-            return .safe(InputTarget(pid: pid, element: element, window: window, role: role,
-                                     value: value, range: range, selectedText: text))
+        if editor, let value = editorValue(element) {
+            let valueSettable = settable(element, kAXValueAttribute)
+            let allowsPaste = canPaste(element, within: window, valueSettable: valueSettable)
+            let canFillEmpty = !includeReadOnly && valueSettable && role == kAXTextAreaRole && value.isEmpty
+            let range = selectedRange(element) ?? (canFillEmpty ? NSRange(location: 0, length: 0) : nil)
+            if let range, let text = selectedText(in: value, range: range),
+               canSetText(element, role: role) || canFillEmpty || (!includeReadOnly && allowsPaste) {
+                return .safe(InputTarget(pid: pid, element: element, window: window, role: role,
+                                         value: value, range: range, selectedText: text, allowsPaste: allowsPaste))
+            }
         }
         guard includeReadOnly else { return .safe(nil) }
 
@@ -54,7 +61,7 @@ struct InputTarget {
             guard let current = provider else { break }
             if let text = read(current, kAXSelectedTextAttribute) as? String, !text.isEmpty, !isProtected(current) {
                 return .safe(InputTarget(pid: pid, element: current, window: window, role: role,
-                                         value: "", range: nil, selectedText: text))
+                                         value: "", range: nil, selectedText: text, allowsPaste: false))
             }
             if CFEqual(current, window) { break }
             provider = axElement(current, kAXParentAttribute)
@@ -106,7 +113,7 @@ struct InputTarget {
         guard let focusedWindow = Self.axElement(app, kAXFocusedWindowAttribute), CFEqual(window, focusedWindow),
               let focused = Self.axElement(app, kAXFocusedUIElementAttribute), CFEqual(element, focused),
               !Self.isProtected(focused) else { return nil }
-        return Self.read(focused, kAXValueAttribute) as? String
+        return Self.editorValue(focused)
     }
 
     func replace(with text: String) -> Bool {
@@ -134,6 +141,47 @@ struct InputTarget {
             }
         }
         return true
+    }
+
+    func insert(_ text: String) async -> Bool {
+        if role == kAXTextAreaRole, value.isEmpty, Self.settable(element, kAXValueAttribute),
+           case .safe(let current?) = Self.capture(), matches(current), Self.isFrontmost(pid),
+           AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString) == .success {
+            // Web editors can apply AXValue asynchronously. Avoid issuing a second write.
+            return await verifyInsertion(text)
+        }
+        if replace(with: text) { return true }
+        guard allowsPaste, !Self.pasteInProgress, let expected = insertedText(text)?.value,
+              let down = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
+              let up = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else { return false }
+        let pasteboard = NSPasteboard.general
+        guard let clipboard = ClipboardSnapshot(pasteboard), !Task.isCancelled,
+              case .safe(let current?) = Self.capture(), current.allowsPaste, matches(current), Self.isFrontmost(pid),
+              pasteboard.changeCount == clipboard.changeCount else { return false }
+
+        Self.pasteInProgress = true
+        defer { Self.pasteInProgress = false }
+        pasteboard.clearContents()
+        let written = pasteboard.setString(text, forType: .string)
+        let changeCount = pasteboard.changeCount
+        defer { clipboard.restore(to: pasteboard, ifUnchangedSince: changeCount) }
+        guard written, Self.isFrontmost(pid) else { return false }
+        down.flags = .maskCommand
+        up.flags = .maskCommand
+        down.postToPid(pid)
+        up.postToPid(pid)
+
+        // Keep the text available until the target consumes the paste event.
+        return await verifyInsertion(expected)
+    }
+
+    private func verifyInsertion(_ expected: String) async -> Bool {
+        for _ in 0..<10 {
+            try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled, let updated = currentValue() else { return false }
+            if updated.utf16.elementsEqual(expected.utf16) { return true }
+        }
+        return false
     }
 
     func observeChanges(_ invalidate: @escaping () -> Void) -> InputObserver? {
@@ -177,15 +225,64 @@ struct InputTarget {
         return NSRange(location: range.location, length: range.length)
     }
 
+    private static func editorValue(_ element: AXUIElement) -> String? {
+        let value = read(element, kAXValueAttribute) as? String
+        if (value == nil || value == read(element, kAXPlaceholderValueAttribute) as? String),
+           read(element, kAXNumberOfCharactersAttribute) as? Int == 0 {
+            return ""
+        }
+        return value
+    }
+
     private static func canSetText(_ element: AXUIElement, role: String) -> Bool {
         settable(element, kAXSelectedTextAttribute) ||
             (role == kAXTextFieldRole && settable(element, kAXValueAttribute) &&
              settable(element, kAXSelectedTextRangeAttribute))
     }
 
+    private static func canPaste(_ element: AXUIElement, within window: AXUIElement, valueSettable: Bool) -> Bool {
+        guard read(element, kAXEnabledAttribute) as? Bool != false else { return false }
+        if axElement(element, "AXEditableAncestor") != nil { return true }
+        // Chromium also exposes a writable selection range on editable web controls.
+        guard valueSettable || settable(element, kAXSelectedTextRangeAttribute) else { return false }
+        var ancestor = axElement(element, kAXParentAttribute)
+        for _ in 0..<20 {
+            guard let current = ancestor, !CFEqual(current, window) else { break }
+            if read(current, kAXRoleAttribute) as? String == "AXWebArea" { return true }
+            ancestor = axElement(current, kAXParentAttribute)
+        }
+        return false
+    }
+
     private static func settable(_ element: AXUIElement, _ attribute: String) -> Bool {
         var settable = DarwinBoolean(false)
         return AXUIElementIsAttributeSettable(element, attribute as CFString, &settable) == .success && settable.boolValue
+    }
+}
+
+@MainActor
+struct ClipboardSnapshot {
+    let changeCount: Int
+    private let items: [NSPasteboardItem]
+
+    init?(_ pasteboard: NSPasteboard) {
+        changeCount = pasteboard.changeCount
+        var copies: [NSPasteboardItem] = []
+        for item in pasteboard.pasteboardItems ?? [] {
+            let copy = NSPasteboardItem()
+            for type in item.types {
+                guard let data = item.data(forType: type), copy.setData(data, forType: type) else { return nil }
+            }
+            copies.append(copy)
+        }
+        guard pasteboard.changeCount == changeCount else { return nil }
+        items = copies
+    }
+
+    func restore(to pasteboard: NSPasteboard, ifUnchangedSince changeCount: Int) {
+        guard pasteboard.changeCount == changeCount else { return }
+        pasteboard.clearContents()
+        if !items.isEmpty { pasteboard.writeObjects(items) }
     }
 }
 

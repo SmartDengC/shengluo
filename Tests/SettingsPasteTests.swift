@@ -14,14 +14,37 @@ final class SettingsPasteTests: XCTestCase {
         try verifyPaste(secure: true, placeholder: "sk-test-placeholder")
     }
 
-    func testCommandVCannotBeRegisteredAsGlobalVoiceShortcut() async {
+    func testStandardMenuShortcutsCannotBeRegisteredAsGlobalVoiceShortcuts() async throws {
+        let app = NSApplication.shared
+        let previousMenu = app.mainMenu
+        let delegate = ShengluoApp()
+        delegate.installMenu()
+        defer { app.mainMenu = previousMenu }
+
         let hotKeys = HotKeys()
         defer { hotKeys.stop() }
-        let shortcut = Shortcut(keyCode: UInt32(kVK_ANSI_V), modifiers: UInt32(cmdKey), keyLabel: "V")
-
-        XCTAssertThrowsError(try hotKeys.register(.voice(.dictate), shortcut: shortcut)) { error in
-            XCTAssertEqual(error.localizedDescription, "⌘V 保留给粘贴，请选择其他快捷键。")
+        let bindings: [(Int, String, Int, Selector)] = [
+            (kVK_ANSI_Q, "q", cmdKey, #selector(NSApplication.terminate(_:))),
+            (kVK_ANSI_Comma, ",", cmdKey, NSSelectorFromString("openSettings")),
+            (kVK_ANSI_W, "w", cmdKey, #selector(NSWindow.performClose(_:))),
+            (kVK_ANSI_A, "a", cmdKey, #selector(NSResponder.selectAll(_:))),
+            (kVK_ANSI_X, "x", cmdKey, #selector(NSText.cut(_:))),
+            (kVK_ANSI_C, "c", cmdKey, #selector(NSText.copy(_:))),
+            (kVK_ANSI_V, "v", cmdKey, #selector(NSText.paste(_:))),
+            (kVK_ANSI_Z, "z", cmdKey, NSSelectorFromString("undo:")),
+            (kVK_ANSI_Z, "z", cmdKey | shiftKey, NSSelectorFromString("redo:"))
+        ]
+        let items = try XCTUnwrap(app.mainMenu).items.compactMap(\.submenu).flatMap(\.items)
+        for (code, key, modifiers, action) in bindings {
+            let shortcut = Shortcut(keyCode: UInt32(code), modifiers: UInt32(modifiers), keyLabel: key.uppercased())
+            let flags: NSEvent.ModifierFlags = modifiers == cmdKey ? .command : [.command, .shift]
+            let item = try XCTUnwrap(items.first { $0.keyEquivalent == key && $0.keyEquivalentModifierMask == flags })
+            XCTAssertEqual(item.action, action)
+            XCTAssertThrowsError(try hotKeys.register(.voice(.dictate), shortcut: shortcut)) { error in
+                XCTAssertTrue(error.localizedDescription.hasPrefix("\(shortcut.label) 保留给"))
+            }
         }
+        XCTAssertNil(Shortcut.defaults[.ask]?.reservedAction)
     }
 
     private func verifyPaste(secure: Bool, placeholder: String) throws {
@@ -48,7 +71,6 @@ final class SettingsPasteTests: XCTestCase {
         XCTAssertTrue(window.makeFirstResponder(field))
         let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
         XCTAssertIdentical(window.firstResponder, editor)
-        editor.selectAll(nil)
 
         let paste = try XCTUnwrap(app.mainMenu?.items.compactMap(\.submenu).flatMap(\.items).first {
             $0.keyEquivalent == "v" && $0.keyEquivalentModifierMask == .command
@@ -79,10 +101,54 @@ final class SettingsPasteTests: XCTestCase {
         // first responder without relying on this process receiving keyboard events.
         XCTAssertEqual(window.firstResponder?.tryToPerform(action, with: paste), true)
         XCTAssertEqual(editor.string, placeholder)
+
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        let selectAll = try XCTUnwrap(app.mainMenu?.items.compactMap(\.submenu).flatMap(\.items).first {
+            $0.keyEquivalent == "a" && $0.keyEquivalentModifierMask == .command
+        })
+        XCTAssertNil(selectAll.target)
+        let selectAllAction = try XCTUnwrap(selectAll.action)
+        XCTAssertEqual(window.firstResponder?.tryToPerform(selectAllAction, with: selectAll), true)
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 0, length: placeholder.utf16.count))
     }
 
     private func textFields(in view: NSView) -> [NSTextField] {
         if let field = view as? NSTextField { return [field] }
         return view.subviews.flatMap { textFields(in: $0) }
+    }
+}
+
+@MainActor
+final class ClipboardSnapshotTests: XCTestCase {
+    func testRestoresOriginalClipboardFormatsAfterTemporaryPaste() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let original = NSPasteboardItem()
+        XCTAssertTrue(original.setString("original", forType: .string))
+        XCTAssertTrue(original.setString("<b>original</b>", forType: .html))
+        XCTAssertTrue(pasteboard.writeObjects([original]))
+        let snapshot = try XCTUnwrap(ClipboardSnapshot(pasteboard))
+
+        pasteboard.clearContents()
+        XCTAssertTrue(pasteboard.setString("transcript", forType: .string))
+        snapshot.restore(to: pasteboard, ifUnchangedSince: pasteboard.changeCount)
+
+        XCTAssertEqual(pasteboard.string(forType: .string), "original")
+        XCTAssertEqual(pasteboard.string(forType: .html), "<b>original</b>")
+    }
+
+    func testPreservesClipboardChangeMadeDuringPaste() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let snapshot = try XCTUnwrap(ClipboardSnapshot(pasteboard))
+
+        pasteboard.clearContents()
+        XCTAssertTrue(pasteboard.setString("transcript", forType: .string))
+        let written = pasteboard.changeCount
+        pasteboard.clearContents()
+        XCTAssertTrue(pasteboard.setString("copied later", forType: .string))
+        snapshot.restore(to: pasteboard, ifUnchangedSince: written)
+
+        XCTAssertEqual(pasteboard.string(forType: .string), "copied later")
     }
 }
