@@ -73,23 +73,31 @@ final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let end = NSMenuItem(title: "结束录音", action: #selector(activateVoice(_:)), keyEquivalent: "")
             end.representedObject = active.rawValue
             end.target = self
+            end.image = NSImage(systemSymbolName: "stop.circle.fill", accessibilityDescription: nil)
             if case .busy(_, _, .some) = controller.presentation {
                 menu.addItem(end)
             }
-            addItem("取消", action: #selector(cancelVoice), to: menu)
+            let cancel = addItem("取消", action: #selector(cancelVoice), to: menu)
+            cancel.image = NSImage(systemSymbolName: "xmark.circle", accessibilityDescription: nil)
         } else {
             for action in VoiceAction.allCases {
                 let shortcut = controller.settings.shortcuts[action]?.label ?? ""
-                let item = addItem(action.title + "  " + shortcut, action: #selector(activateVoice(_:)), to: menu)
+                let title = shortcut.isEmpty ? action.title : "\(action.title)  (\(shortcut))"
+                let item = addItem(title, action: #selector(activateVoice(_:)), to: menu)
                 item.representedObject = action.rawValue
+                item.image = NSImage(systemSymbolName: action.symbolName, accessibilityDescription: nil)
             }
             if case .result = controller.presentation {
-                addItem("查看当前结果", action: #selector(showResult), to: menu)
+                let viewResult = addItem("查看当前结果", action: #selector(showResult), to: menu)
+                viewResult.image = NSImage(systemSymbolName: "text.bubble", accessibilityDescription: nil)
             }
         }
         menu.addItem(.separator())
-        addItem("设置…", action: #selector(openSettings), key: ",", to: menu)
-        addItem("退出声落", action: #selector(NSApplication.terminate(_:)), key: "q", target: NSApp, to: menu)
+        // Keep exact title "设置…" for SettingsWindowTests.
+        let settingsItem = addItem("设置…", action: #selector(openSettings), key: ",", to: menu)
+        settingsItem.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
+        let quitItem = addItem("退出声落", action: #selector(NSApplication.terminate(_:)), key: "q", target: NSApp, to: menu)
+        quitItem.image = NSImage(systemSymbolName: "power", accessibilityDescription: nil)
     }
 
     @discardableResult
@@ -119,6 +127,8 @@ final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.isReleasedWhenClosed = false
             window.canHide = false
+            window.hidesOnDeactivate = false
+            window.collectionBehavior = [.moveToActiveSpace]
             window.center()
             settingsWindow = window
         }
@@ -204,6 +214,7 @@ private struct ResultView: View {
     let replace: () -> Void
     let settings: () -> Void
     @State private var copied = false
+    @State private var pulse = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -212,11 +223,22 @@ private struct ResultView: View {
                 EmptyView()
             case .busy(let title, let detail, let started):
                 heading(title, icon: started == nil ? "waveform" : "mic.fill", active: started != nil)
-                HStack {
+                HStack(spacing: 8) {
+                    if started != nil {
+                        Circle()
+                            .fill(Color.red)
+                            .frame(width: 8, height: 8)
+                            .opacity(pulse ? 0.35 : 1.0)
+                            .animation(.easeInOut(duration: 0.75).repeatForever(autoreverses: true), value: pulse)
+                            .onAppear { pulse = true }
+                            .onDisappear { pulse = false }
+                    }
                     Text(detail)
                     Spacer()
                     if let started {
-                        Text(started, style: .timer).monospacedDigit()
+                        Text(started, style: .timer)
+                            .font(.callout.monospacedDigit().weight(.medium))
+                            .foregroundStyle(.primary)
                     } else {
                         ProgressView().controlSize(.small)
                     }
@@ -224,7 +246,7 @@ private struct ResultView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 if let language {
-                    Menu("翻译为 " + language.title) {
+                    Menu("翻译为 \(language.title)") {
                         ForEach(languages) { item in
                             Button {
                                 selectLanguage(item)
@@ -236,55 +258,98 @@ private struct ResultView: View {
                     }
                     .fixedSize()
                 }
+                if started != nil {
+                    Text("再按一次快捷键结束 · Esc 取消")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
             case .result(let result):
                 heading(result.title, icon: "waveform")
-                Text(result.detail).font(.callout).foregroundStyle(.secondary)
+                Text(result.detail)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if let text = result.text {
                     ViewThatFits(in: .vertical) {
-                        Text(text).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(text)
+                            .lineSpacing(3)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         ScrollView {
-                            Text(text).frame(maxWidth: .infinity, alignment: .leading)
+                            Text(text)
+                                .lineSpacing(3)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    .frame(maxHeight: 190, alignment: .topLeading)
-                    .padding(10)
-                    .background(.quaternary, in: .rect(cornerRadius: 8))
+                    .frame(maxHeight: 220, alignment: .topLeading)
+                    .padding(11)
+                    .background(.quaternary.opacity(0.65), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 if result.text != nil || result.retryTitle != nil || result.needsSetup {
-                    HStack {
+                    HStack(spacing: 8) {
                         if let text = result.text {
-                            Button(copied ? "已复制" : "复制") { copied = copyText(text) }
+                            Button {
+                                if copyText(text) {
+                                    copied = true
+                                    Task {
+                                        try? await Task.sleep(for: .seconds(1.8))
+                                        copied = false
+                                    }
+                                }
+                            } label: {
+                                Label(copied ? "已复制" : "复制", systemImage: copied ? "checkmark" : "doc.on.doc")
+                            }
+                            .buttonStyle(.bordered)
                         }
                         Spacer()
                         if let url = result.searchURL {
                             Button("在浏览器中搜索") { NSWorkspace.shared.open(url) }
                                 .buttonStyle(.borderedProminent)
                         }
-                        if let title = result.retryTitle { Button(title, action: retry) }
-                        if result.canReplace { Button("替换选区", action: replace).buttonStyle(.borderedProminent) }
-                        if result.needsSetup { Button("打开设置", action: settings).buttonStyle(.borderedProminent) }
+                        if let title = result.retryTitle {
+                            Button(title, action: retry)
+                                .buttonStyle(.bordered)
+                        }
+                        if result.canReplace {
+                            Button("替换选区", action: replace)
+                                .buttonStyle(.borderedProminent)
+                        }
+                        if result.needsSetup {
+                            Button("打开设置", action: settings)
+                                .buttonStyle(.borderedProminent)
+                        }
                     }
                 }
             }
         }
         .padding(16)
-        .frame(width: 382)
+        .frame(width: 400)
         .fixedSize(horizontal: true, vertical: true)
-        .background(.regularMaterial, in: .rect(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.quaternary) }
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(.primary.opacity(0.1), lineWidth: 0.75)
+        }
     }
 
     private func heading(_ title: String, icon: String, active: Bool = false) -> some View {
         HStack(spacing: 8) {
             Image(systemName: icon)
+                .font(.body.weight(.semibold))
                 .foregroundStyle(active ? Color.red : Color.accentColor)
                 .accessibilityHidden(true)
             Text(title).font(.headline)
             Spacer()
-            Button(action: close) { Image(systemName: "xmark").font(.caption.weight(.semibold)) }
-                .buttonStyle(.plain)
-                .accessibilityLabel("关闭")
+            Button(action: close) {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22, height: 22)
+                    .background(.quaternary.opacity(0.5), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭")
         }
     }
 }

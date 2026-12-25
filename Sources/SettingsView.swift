@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     @ObservedObject var controller: VoiceController
     @ObservedObject var settings: Preferences
+    @State private var hasSavedKey = false
 
     var body: some View {
         TabView {
@@ -21,44 +22,88 @@ struct SettingsView: View {
             HistorySettings(controller: controller, settings: settings)
                 .tabItem { Label("历史", systemImage: "clock") }
         }
-        .padding(12)
-        .frame(width: 630, height: 495)
+        .padding(.horizontal, 12)
+        .padding(.top, 10)
+        .padding(.bottom, 12)
+        .frame(width: 700, height: 560)
+        .onAppear { refreshKeyStatus() }
+    }
+
+    private func refreshKeyStatus() {
+        hasSavedKey = (try? Credential.read()) != nil
     }
 
     private var setup: some View {
         Form {
-            Section("系统权限") {
-                HStack {
-                    Label("麦克风", systemImage: "mic")
+            Section {
+                HStack(spacing: 10) {
+                    StatusBadge(
+                        text: controller.microphone == .authorized ? "麦克风就绪" : "麦克风待授权",
+                        tone: controller.microphone == .authorized ? .ready : .attention
+                    )
+                    StatusBadge(
+                        text: controller.accessibility ? "辅助功能就绪" : "辅助功能待授权",
+                        tone: controller.accessibility ? .ready : .attention
+                    )
+                    StatusBadge(
+                        text: !settings.workspace.isEmpty && hasSavedKey ? "百炼已配置" : "百炼待配置",
+                        tone: !settings.workspace.isEmpty && hasSavedKey ? .ready : .attention
+                    )
                     Spacer()
-                    Text(controller.microphone == .authorized ? "已授权" : "待授权").foregroundStyle(.secondary)
-                    if controller.microphone != .authorized {
-                        Button("授权…") {
-                            if controller.microphone == .notDetermined {
-                                Task { await controller.askForMicrophone() }
-                            } else {
-                                openPrivacy("Privacy_Microphone")
-                            }
-                        }
+                }
+                .padding(.vertical, 2)
+            }
+
+            Section("系统权限") {
+                permissionRow(
+                    title: "麦克风",
+                    description: "用于录制你的语音输入",
+                    icon: "mic.fill",
+                    granted: controller.microphone == .authorized
+                ) {
+                    if controller.microphone == .notDetermined {
+                        Task { await controller.askForMicrophone() }
+                    } else {
+                        openPrivacy("Privacy_Microphone")
                     }
                 }
-                HStack {
-                    Label("辅助功能", systemImage: "person.crop.circle")
-                    Spacer()
-                    Text(controller.accessibility ? "已授权" : "待授权").foregroundStyle(.secondary)
-                    if !controller.accessibility {
-                        Button("授权…") {
-                            controller.askForAccessibility()
-                            if !controller.accessibility { openPrivacy("Privacy_Accessibility") }
-                        }
-                    }
+                permissionRow(
+                    title: "辅助功能",
+                    description: "用于将整理好的文字自动填入当前输入框",
+                    icon: "accessibility",
+                    granted: controller.accessibility
+                ) {
+                    controller.askForAccessibility()
+                    if !controller.accessibility { openPrivacy("Privacy_Accessibility") }
                 }
             }
-            BailianSettings(controller: controller, settings: settings)
+
+            BailianSettings(controller: controller, settings: settings, onKeyChanged: refreshKeyStatus)
+
             Section("语音输入") {
-                Toggle("智能听写", isOn: $settings.smartDictation)
-                Toggle("提示音", isOn: $settings.soundEnabled)
-                TextField("个人风格", text: $settings.styleDescription, prompt: Text("例如保留口语语气，少用感叹号"))
+                Toggle(isOn: $settings.smartDictation) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("智能听写")
+                        Text("自动补标点、去除口头禅并整理口述纠正。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Toggle(isOn: $settings.soundEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("提示音")
+                        Text("开始和结束录音时播放简短提示音。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField("个人风格", text: $settings.styleDescription, prompt: Text("例如保留口语语气，少用感叹号"))
+                    Text("用于指导润色与改写时的表达偏好，留空则使用默认风格。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
             }
         }
         .formStyle(.grouped)
@@ -68,6 +113,36 @@ struct SettingsView: View {
                 try? await Task.sleep(for: .seconds(1))
             }
         }
+    }
+
+    private func permissionRow(
+        title: String,
+        description: String,
+        icon: String,
+        granted: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.body)
+                .foregroundStyle(granted ? Color.green : Color.orange)
+                .frame(width: 24, height: 24)
+                .background((granted ? Color.green : Color.orange).opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(description)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            StatusBadge(text: granted ? "已授权" : "待授权", tone: granted ? .ready : .attention)
+            if !granted {
+                Button("授权…", action: action)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        }
+        .padding(.vertical, 2)
     }
 
     private func openPrivacy(_ pane: String) {
@@ -80,52 +155,88 @@ struct SettingsView: View {
 private struct BailianSettings: View {
     @ObservedObject var controller: VoiceController
     @ObservedObject var settings: Preferences
+    var onKeyChanged: () -> Void = {}
     @State private var workspace = ""
     @State private var key = ""
     @State private var message = ""
+    @State private var messageTone: StatusBadge.Tone = .neutral
     @State private var checking = false
 
     var body: some View {
-        Section("百炼 · 华北 2（北京）") {
-            TextField("业务空间 ID（或输入 dashscope.aliyuncs.com）", text: $workspace)
+        Section {
+            // Keep workspace ID unprompted so SettingsPasteTests can locate it deterministically.
+            TextField("业务空间 ID", text: $workspace)
+            Text("填写百炼华北 2（北京）的业务空间 ID，或输入 dashscope.aliyuncs.com。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
             SecureField("API Key", text: $key, prompt: Text("留空以保留已保存的密钥"))
-            HStack {
+            HStack(spacing: 8) {
                 Button("保存") { save() }
-                Button("测试文本服务") { Task { await check() } }
-                    .disabled(checking || workspace != settings.workspace || !key.isEmpty)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(checking)
+                Button {
+                    Task { await check() }
+                } label: {
+                    if checking {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("测试中…")
+                        }
+                    } else {
+                        Text("测试文本服务")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .disabled(checking || workspace != settings.workspace || !key.isEmpty)
                 Spacer()
                 Button("移除密钥", role: .destructive) {
                     do {
                         try Credential.delete()
                         key = ""
-                        message = "已移除密钥。"
+                        onKeyChanged()
+                        setMessage("已移除密钥。", tone: .neutral)
                     } catch {
-                        message = error.localizedDescription
+                        setMessage(error.localizedDescription, tone: .error)
                     }
                 }
+                .buttonStyle(.borderless)
                 .disabled(checking)
             }
-            .disabled(checking)
-            .buttonStyle(.bordered)
             if !message.isEmpty {
-                Text(message).font(.callout).foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(messageTone.color)
+                        .frame(width: 6, height: 6)
+                    Text(message)
+                        .font(.callout)
+                        .foregroundStyle(messageTone == .neutral ? Color.secondary : messageTone.color)
+                }
             }
-            Text("音频和待处理文本按功能需要发送到百炼。API Key 保存在系统钥匙串。")
-                .font(.callout).foregroundStyle(.secondary)
+        } header: {
+            Text("百炼服务 · 华北 2（北京）")
+        } footer: {
+            Text("音频和待处理文本按功能需要发送到百炼。API Key 安全保存在系统钥匙串中。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
         .onAppear { workspace = settings.workspace }
+    }
+
+    private func setMessage(_ text: String, tone: StatusBadge.Tone) {
+        message = text
+        messageTone = tone
     }
 
     private func save() {
         let workspace = workspace.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Bailian.endpoint(for: workspace) != nil else {
-            message = "请输入有效的业务空间 ID。"
+            setMessage("请输入有效的业务空间 ID。", tone: .error)
             return
         }
         guard key.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
               key.rangeOfCharacter(from: .controlCharacters) == nil else {
-            message = "API Key 含有无效字符。"
+            setMessage("API Key 含有无效字符。", tone: .error)
             return
         }
         do {
@@ -133,21 +244,26 @@ private struct BailianSettings: View {
             settings.workspace = workspace
             self.workspace = workspace
             self.key = ""
-            message = try Credential.read() == nil ? "已保存业务空间，请填写 API Key。" : "已保存配置。"
+            onKeyChanged()
+            if try Credential.read() == nil {
+                setMessage("已保存业务空间，请填写 API Key。", tone: .attention)
+            } else {
+                setMessage("配置已保存，可点击「测试文本服务」确认连通。", tone: .ready)
+            }
         } catch {
-            message = error.localizedDescription
+            setMessage(error.localizedDescription, tone: .error)
         }
     }
 
     private func check() async {
         checking = true
-        message = "正在测试…"
+        setMessage("正在测试连接…", tone: .neutral)
         defer { checking = false }
         do {
             try await controller.client().checkConnection()
-            message = "qwen-flash 连接正常。"
+            setMessage("qwen-flash 连接正常。", tone: .ready)
         } catch {
-            message = error.localizedDescription
+            setMessage(error.localizedDescription, tone: .error)
         }
     }
 }
@@ -160,13 +276,36 @@ private struct ShortcutSettings: View {
     @State private var code: UInt32 = 0
     @State private var message = ""
 
+    private var previewLabel: String {
+        guard let key = Shortcut.keys.first(where: { $0.0 == code }) else { return "" }
+        return Shortcut(keyCode: code, modifiers: modifiers, keyLabel: key.1).label
+    }
+
     var body: some View {
         Form {
-            Section("全局快捷键") {
+            Section {
                 ForEach(VoiceAction.allCases) { action in
-                    LabeledContent(action.title) {
-                        Text(settings.shortcuts[action]?.label ?? "未配置")
-                            .monospaced()
+                    HStack(spacing: 12) {
+                        Image(systemName: action.symbolName)
+                            .font(.body)
+                            .foregroundStyle(action.tintColor)
+                            .frame(width: 28, height: 28)
+                            .background(action.tintColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(action.title)
+                                .fontWeight(.medium)
+                            Text(action.summary)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if let label = settings.shortcuts[action]?.label {
+                            KeycapRow(label: label)
+                        } else {
+                            Text("未配置")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
                         Button("修改…") {
                             guard let shortcut = settings.shortcuts[action] else { return }
                             modifiers = shortcut.modifiers
@@ -174,20 +313,53 @@ private struct ShortcutSettings: View {
                             message = ""
                             editing = action
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
+                    .padding(.vertical, 4)
                 }
                 if let error = controller.shortcutError {
-                    Text(error).foregroundStyle(.orange)
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text(error)
+                            .foregroundStyle(.orange)
+                            .font(.callout)
+                    }
                 }
-                Text("同一快捷键再按一次结束录音。录音或处理时按 Esc 取消。")
-                    .font(.callout).foregroundStyle(.secondary)
+            } header: {
+                Text("全局快捷键")
+            } footer: {
+                Text("在任意应用中按下快捷键开始说话，再按一次结束录音。录音或处理中按 Esc 可随时取消。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
         .sheet(item: $editing) { action in
-            VStack(alignment: .leading, spacing: 16) {
-                Text(action.title + "快捷键").font(.headline)
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(spacing: 10) {
+                    Image(systemName: action.symbolName)
+                        .foregroundStyle(action.tintColor)
+                        .frame(width: 28, height: 28)
+                        .background(action.tintColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("修改「\(action.title)」快捷键").font(.headline)
+                        Text(action.summary).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+
                 HStack {
+                    Text("当前预览")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    KeycapRow(label: previewLabel)
+                }
+                .padding(12)
+                .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                HStack(spacing: 12) {
                     Picker("组合键", selection: $modifiers) {
                         ForEach(Shortcut.modifierChoices, id: \.self) { mask in
                             Text(Shortcut(keyCode: 0, modifiers: mask, keyLabel: "").label).tag(mask)
@@ -197,10 +369,17 @@ private struct ShortcutSettings: View {
                         ForEach(Shortcut.keys, id: \.0) { key in Text(key.1).tag(key.0) }
                     }
                 }
-                if !message.isEmpty { Text(message).foregroundStyle(.red) }
+
+                if !message.isEmpty {
+                    Text(message)
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                }
+
                 HStack {
                     Spacer()
-                    Button("取消") { editing = nil }.keyboardShortcut(.cancelAction)
+                    Button("取消") { editing = nil }
+                        .keyboardShortcut(.cancelAction)
                     Button("保存") {
                         guard let key = Shortcut.keys.first(where: { $0.0 == code }) else { return }
                         do {
@@ -210,11 +389,12 @@ private struct ShortcutSettings: View {
                             message = error.localizedDescription
                         }
                     }
+                    .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                 }
             }
             .padding(22)
-            .frame(width: 390)
+            .frame(width: 420)
         }
     }
 }
@@ -225,50 +405,120 @@ private struct DictionarySettings: View {
     @State private var draft = ""
     @State private var query = ""
     @State private var message = ""
+    @State private var messageTone: StatusBadge.Tone = .neutral
+
+    private var manualItems: [String] { filtered(settings.dictionary.manual) }
+    private var automaticItems: [String] { filtered(settings.dictionary.automatic) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                TextField("搜索词典", text: $query)
-                Button("导入 CSV…", action: importCSV)
+            TabHeader(
+                title: "个人词典",
+                subtitle: "添加人名、产品名或专业术语，提高语音识别准确率。"
+            )
+            .padding(.horizontal, 4)
+
+            HStack(spacing: 10) {
+                SearchFieldBar(prompt: "搜索词条…", text: $query)
+                Button {
+                    importCSV()
+                } label: {
+                    Label("导入 CSV…", systemImage: "square.and.arrow.down")
+                }
+                .buttonStyle(.bordered)
             }
-            Toggle("从回填后的听写纠正中学习术语", isOn: $settings.learnTerms)
+
+            Toggle("从回填后的听写纠正中自动学习术语", isOn: $settings.learnTerms)
+                .font(.callout)
                 .help("仅观察刚写入原输入框的文字，手动及自动词条均作为识别上下文。")
-            List {
-                Section("手动添加") {
-                    ForEach(filtered(settings.dictionary.manual), id: \.self) { word in
-                        HStack {
-                            Text(word)
-                            Spacer()
-                            Button("编辑") { selected = word; draft = word }
-                            Button("删除", role: .destructive) {
-                                settings.deleteTerm(word, automatic: false)
-                                if selected == word { clearEdit() }
+
+            if manualItems.isEmpty && automaticItems.isEmpty {
+                ContentUnavailableView(
+                    query.isEmpty ? "还没有词条" : "未找到匹配词条",
+                    systemImage: query.isEmpty ? "book.closed" : "magnifyingglass",
+                    description: Text(query.isEmpty ? "在下方输入常用术语或导入 CSV 文件。" : "试试换一个关键词搜索。")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.quaternary.opacity(0.2), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else {
+                List {
+                    if !manualItems.isEmpty {
+                        Section("手动添加 · \(manualItems.count)") {
+                            ForEach(manualItems, id: \.self) { word in
+                                HStack {
+                                    Text(word)
+                                    Spacer()
+                                    Button {
+                                        selected = word
+                                        draft = word
+                                    } label: {
+                                        Image(systemName: "pencil")
+                                    }
+                                    .help("编辑")
+                                    .accessibilityLabel("编辑")
+                                    Button(role: .destructive) {
+                                        settings.deleteTerm(word, automatic: false)
+                                        if selected == word { clearEdit() }
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .help("删除")
+                                    .accessibilityLabel("删除")
+                                }
+                                .buttonStyle(.borderless)
+                                .padding(.vertical, 2)
                             }
                         }
-                        .buttonStyle(.borderless)
                     }
-                }
-                Section("自动添加") {
-                    ForEach(filtered(settings.dictionary.automatic), id: \.self) { word in
-                        HStack {
-                            Text(word)
-                            Spacer()
-                            Button("转为手动") { _ = settings.updateTerm(word) }
-                            Button("删除", role: .destructive) { settings.deleteTerm(word, automatic: true) }
+                    if !automaticItems.isEmpty {
+                        Section("自动学习 · \(automaticItems.count)") {
+                            ForEach(automaticItems, id: \.self) { word in
+                                HStack {
+                                    Text(word)
+                                    Spacer()
+                                    Button("转为手动") { _ = settings.updateTerm(word) }
+                                        .font(.caption)
+                                    Button(role: .destructive) {
+                                        settings.deleteTerm(word, automatic: true)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .help("删除")
+                                    .accessibilityLabel("删除")
+                                }
+                                .buttonStyle(.borderless)
+                                .padding(.vertical, 2)
+                            }
                         }
-                        .buttonStyle(.borderless)
                     }
                 }
+                .listStyle(.inset(alternatesRowBackgrounds: true))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(.primary.opacity(0.08), lineWidth: 0.75)
+                }
             }
-            .border(.quaternary)
-            HStack {
-                TextField("输入词条", text: $draft).onSubmit(save)
-                Button(selected == nil ? "添加" : "更新", action: save)
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                if selected != nil { Button("取消编辑", action: clearEdit) }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    TextField(selected == nil ? "输入新词条后回车添加…" : "修改词条内容…", text: $draft)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit(save)
+                    Button(selected == nil ? "添加" : "更新", action: save)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if selected != nil {
+                        Button("取消", action: clearEdit)
+                            .buttonStyle(.bordered)
+                    }
+                }
+                if !message.isEmpty {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(messageTone == .neutral ? Color.secondary : messageTone.color)
+                }
             }
-            if !message.isEmpty { Text(message).foregroundStyle(.secondary) }
         }
         .padding(16)
     }
@@ -288,6 +538,7 @@ private struct DictionarySettings: View {
             message = ""
         } else {
             message = "请输入一条未重复的词条，最多 120 个字符。"
+            messageTone = .error
         }
     }
 
@@ -298,8 +549,10 @@ private struct DictionarySettings: View {
         do {
             let text = try String(contentsOf: url, encoding: .utf8)
             message = "已导入 \(try settings.importTerms(text)) 个词条。"
+            messageTone = .ready
         } catch {
             message = "无法导入 CSV。\(error.localizedDescription)"
+            messageTone = .error
         }
     }
 }
@@ -309,60 +562,136 @@ private struct HistorySettings: View {
     @ObservedObject var settings: Preferences
     @State private var copied: UUID?
     @State private var message = ""
+    @State private var messageTone: StatusBadge.Tone = .neutral
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Toggle("保留本机历史", isOn: $settings.historyEnabled)
-                    .help("关闭时清空本机文本和音频历史。")
-                Spacer()
-                Picker("保留时长", selection: $settings.historyRetention) {
-                    ForEach(HistoryRetention.allCases) { Text($0.title).tag($0) }
-                }
-                .frame(width: 215)
-                .disabled(!settings.historyEnabled)
-            }
-            Toggle("保留原始音频以便重试和导出", isOn: $settings.keepAudio)
-                .disabled(!settings.historyEnabled)
-                .help("选区改写和解释的重试还会暂存原选区。关闭可删除这些资料。")
-            if settings.history.isEmpty {
-                ContentUnavailableView("暂无历史", systemImage: "clock")
-                    .frame(maxHeight: .infinity)
-            } else {
-                List(settings.history) { entry in
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack {
-                            Text(entry.action.title).fontWeight(.semibold)
-                            Text(entry.date.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary)
-                            Spacer()
-                            if let url = settings.audio.location(for: entry) {
-                                Button("重试") { controller.retryHistory(entry) }.disabled(controller.activeAction != nil)
-                                Button("导出音频…") { export(url, entry: entry) }
-                            }
-                            Button(copied == entry.id ? "已复制" : "复制") {
-                                if copyText(entry.text) { copied = entry.id }
-                            }
-                            Button(role: .destructive) { settings.deleteHistory(entry.id) } label: {
-                                Image(systemName: "trash")
-                            }
-                            .help("删除")
-                            .accessibilityLabel("删除")
-                        }
-                        .buttonStyle(.borderless)
-                        Text(entry.text).textSelection(.enabled).lineLimit(4)
-                        Picker("评分", selection: Binding(get: { entry.rating }, set: {
-                            settings.rateHistory(entry.id, rating: $0)
-                        })) {
-                            Text("未评分").tag(Int?.none)
-                            ForEach(1...5, id: \.self) { Text("\($0) 分").tag(Optional($0)) }
-                        }
-                        .fixedSize()
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Toggle("保留本机历史", isOn: $settings.historyEnabled)
+                        .help("关闭时清空本机文本和音频历史。")
+                    Spacer()
+                    Picker("保留时长", selection: $settings.historyRetention) {
+                        ForEach(HistoryRetention.allCases) { Text($0.title).tag($0) }
                     }
-                    .padding(.vertical, 4)
+                    .frame(width: 210)
+                    .disabled(!settings.historyEnabled)
                 }
-                .border(.quaternary)
+                Toggle("保留原始音频以便重试和导出", isOn: $settings.keepAudio)
+                    .font(.callout)
+                    .disabled(!settings.historyEnabled)
+                    .help("选区改写和解释的重试还会暂存原选区。关闭可删除这些资料。")
             }
-            if !message.isEmpty { Text(message).foregroundStyle(.secondary) }
+            .padding(12)
+            .background(.quaternary.opacity(0.32), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(.primary.opacity(0.06), lineWidth: 0.75)
+            }
+
+            if settings.history.isEmpty {
+                ContentUnavailableView(
+                    "暂无历史记录",
+                    systemImage: "clock",
+                    description: Text(settings.historyEnabled ? "完成一次语音听写或翻译后会显示在这里。" : "已关闭本机历史记录。")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.quaternary.opacity(0.2), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(settings.history) { entry in
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: entry.action.symbolName)
+                                            .font(.caption2)
+                                        Text(entry.action.title)
+                                            .font(.caption.weight(.medium))
+                                    }
+                                    .foregroundStyle(entry.action.tintColor)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(entry.action.tintColor.opacity(0.12), in: Capsule())
+
+                                    Text(entry.date.formatted(date: .abbreviated, time: .shortened))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    if let url = settings.audio.location(for: entry) {
+                                        Button {
+                                            controller.retryHistory(entry)
+                                        } label: {
+                                            Label("重试", systemImage: "arrow.clockwise")
+                                        }
+                                        .disabled(controller.activeAction != nil)
+                                        Button {
+                                            export(url, entry: entry)
+                                        } label: {
+                                            Label("导出", systemImage: "square.and.arrow.up")
+                                        }
+                                        .help("导出音频…")
+                                    }
+                                    Button {
+                                        if copyText(entry.text) {
+                                            copied = entry.id
+                                            Task {
+                                                try? await Task.sleep(for: .seconds(1.5))
+                                                if copied == entry.id { copied = nil }
+                                            }
+                                        }
+                                    } label: {
+                                        Label(
+                                            copied == entry.id ? "已复制" : "复制",
+                                            systemImage: copied == entry.id ? "checkmark" : "doc.on.doc"
+                                        )
+                                        .foregroundStyle(copied == entry.id ? Color.green : Color.primary)
+                                    }
+                                    Button(role: .destructive) {
+                                        settings.deleteHistory(entry.id)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .help("删除")
+                                    .accessibilityLabel("删除")
+                                }
+                                .buttonStyle(.borderless)
+                                .controlSize(.small)
+
+                                Text(entry.text)
+                                    .font(.callout)
+                                    .lineSpacing(3)
+                                    .textSelection(.enabled)
+                                    .lineLimit(4)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                                HStack {
+                                    Text("效果评分")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    StarRatingControl(rating: entry.rating) { value in
+                                        settings.rateHistory(entry.id, rating: value)
+                                    }
+                                    Spacer()
+                                }
+                            }
+                            .padding(12)
+                            .background(.quaternary.opacity(0.28), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(.primary.opacity(0.06), lineWidth: 0.75)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+
+            if !message.isEmpty {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(messageTone == .neutral ? Color.secondary : messageTone.color)
+            }
         }
         .padding(16)
         .onAppear { settings.pruneHistory() }
@@ -376,8 +705,10 @@ private struct HistorySettings: View {
         do {
             try Data(contentsOf: audio).write(to: destination, options: .atomic)
             message = "已导出音频。"
+            messageTone = .ready
         } catch {
             message = "导出失败。\(error.localizedDescription)"
+            messageTone = .error
         }
     }
 }

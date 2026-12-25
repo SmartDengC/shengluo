@@ -167,8 +167,11 @@ final class VoiceController: ObservableObject {
             showProtectedInput()
             return
         case .unknown:
-            presentation = .result(Result(title: "无法确认当前输入位置", detail: "请点击输入框后再试。"))
-            return
+            if action == .rewrite {
+                presentation = .result(Result(title: "无法确认当前输入位置", detail: "请点击输入框或选中文字后再试。"))
+                return
+            }
+            captured = nil
         case .safe(let input):
             captured = input
         }

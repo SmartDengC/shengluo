@@ -25,8 +25,14 @@ struct InputTarget {
               let runningApp = NSWorkspace.shared.frontmostApplication else { return .unknown }
         let pid = runningApp.processIdentifier
         let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.15)
-        guard let element = axElement(app, kAXFocusedUIElementAttribute) else { return .unknown }
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        var focusedElement = axElement(app, kAXFocusedUIElementAttribute)
+        if focusedElement == nil {
+            // Wake up lazy accessibility trees in Electron/Chromium apps (e.g. Antigravity, Codex, VS Code).
+            AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            focusedElement = axElement(app, kAXFocusedUIElementAttribute)
+        }
+        guard let element = focusedElement else { return .unknown }
         var elementPID: pid_t = 0
         guard AXUIElementGetPid(element, &elementPID) == .success, elementPID == pid,
               let role = read(element, kAXRoleAttribute) as? String else { return .unknown }

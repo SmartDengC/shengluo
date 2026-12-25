@@ -4,53 +4,61 @@ struct LanguageSettings: View {
     @ObservedObject var settings: Preferences
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Picker("录音识别语种", selection: $settings.sourceLanguage) {
-                Text("自动检测").tag(TranslationLanguage?.none)
-                ForEach(TranslationLanguage.allCases) { Text($0.title).tag(Optional($0)) }
-            }
-            .help("多语混说时使用自动检测。")
-            HStack {
-                variant("中文", key: "zh", choices: ["简体中文", "繁體中文"])
-                variant("英文", key: "en", choices: ["美式英语", "英式英语"])
-            }
-            HStack {
-                Text("翻译目标").font(.headline)
-                Spacer()
-                Menu("添加…") {
-                    ForEach(TranslationLanguage.allCases.filter { !settings.targetLanguages.contains($0) }) { language in
-                        Button(language.title) { settings.setTargets(settings.targetLanguages + [language]) }
-                    }
+        Form {
+            Section {
+                Picker("录音识别语种", selection: $settings.sourceLanguage) {
+                    Text("自动检测").tag(TranslationLanguage?.none)
+                    ForEach(TranslationLanguage.allCases) { Text($0.title).tag(Optional($0)) }
                 }
-                .fixedSize()
-                .disabled(settings.targetLanguages.count == TranslationLanguage.allCases.count)
+                .help("多语混说时建议使用自动检测。")
+                variant("中文偏好", key: "zh", choices: ["简体中文", "繁體中文"])
+                variant("英文偏好", key: "en", choices: ["美式英语", "英式英语"])
+            } header: {
+                Text("识别与书写偏好")
+            } footer: {
+                Text("中英文混说时选择「自动检测」效果更稳定。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            List {
+
+            Section {
                 ForEach(settings.targetLanguages) { language in
-                    HStack {
+                    HStack(spacing: 10) {
                         Image(systemName: "line.3.horizontal")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.tertiary)
+                            .help("拖拽调整顺序")
                             .accessibilityHidden(true)
                         Text(language.title)
-                        Spacer()
+                            .fontWeight(language == settings.language ? .medium : .regular)
                         if language == settings.language {
-                            Text("当前目标").foregroundStyle(.secondary)
+                            StatusBadge(text: "当前默认", tone: .ready)
                         }
-                        Button { move(language, offset: -1) } label: { Image(systemName: "chevron.up") }
+                        Spacer()
+                        HStack(spacing: 6) {
+                            Button { move(language, offset: -1) } label: {
+                                Image(systemName: "chevron.up")
+                            }
+                            .help("上移")
                             .accessibilityLabel("向上移动")
                             .disabled(language == settings.targetLanguages.first)
-                        Button { move(language, offset: 1) } label: { Image(systemName: "chevron.down") }
+                            Button { move(language, offset: 1) } label: {
+                                Image(systemName: "chevron.down")
+                            }
+                            .help("下移")
                             .accessibilityLabel("向下移动")
                             .disabled(language == settings.targetLanguages.last)
-                        Button(role: .destructive) {
-                            settings.setTargets(settings.targetLanguages.filter { $0 != language })
-                        } label: {
-                            Image(systemName: "minus.circle")
+                            Button(role: .destructive) {
+                                settings.setTargets(settings.targetLanguages.filter { $0 != language })
+                            } label: {
+                                Image(systemName: "minus.circle")
+                            }
+                            .help("移除")
+                            .accessibilityLabel("移除")
+                            .disabled(settings.targetLanguages.count == 1)
                         }
-                        .accessibilityLabel("移除")
-                        .disabled(settings.targetLanguages.count == 1)
+                        .buttonStyle(.borderless)
                     }
-                    .buttonStyle(.borderless)
+                    .padding(.vertical, 2)
                     .draggable(language.rawValue)
                     .dropDestination(for: String.self) { items, _ in
                         guard let raw = items.first, let source = TranslationLanguage(rawValue: raw),
@@ -63,10 +71,28 @@ struct LanguageSettings: View {
                         return true
                     }
                 }
+            } header: {
+                HStack {
+                    Text("翻译目标（可拖拽排序）")
+                    Spacer()
+                    Menu {
+                        ForEach(TranslationLanguage.allCases.filter { !settings.targetLanguages.contains($0) }) { language in
+                            Button(language.title) { settings.setTargets(settings.targetLanguages + [language]) }
+                        }
+                    } label: {
+                        Label("添加语言", systemImage: "plus")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .disabled(settings.targetLanguages.count == TranslationLanguage.allCases.count)
+                }
+            } footer: {
+                Text("排在第一位的语言会作为翻译快捷键的默认目标，录音时也可以临时切换。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            .border(.quaternary)
         }
-        .padding(16)
+        .formStyle(.grouped)
     }
 
     private func move(_ language: TranslationLanguage, offset: Int) {
@@ -120,26 +146,42 @@ struct ToneSettings: View {
 
     var body: some View {
         Form {
-            Section("最近使用的应用") {
+            Section {
                 ForEach(apps) { app in
-                    VStack(alignment: .leading) {
-                        Picker(app.name, selection: Binding(
-                            get: { ToneChoice(settings.appTones[app.id]) },
-                            set: { settings.setTone($0.value, for: app.id) }
-                        )) {
-                            ForEach(ToneChoice.allCases, id: \.self) { Text($0.rawValue) }
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 10) {
+                            AppIconView(bundleID: app.id, size: 22)
+                            Text(app.name)
+                            Spacer()
+                            Picker("", selection: Binding(
+                                get: { ToneChoice(settings.appTones[app.id]) },
+                                set: { settings.setTone($0.value, for: app.id) }
+                            )) {
+                                ForEach(ToneChoice.allCases, id: \.self) { Text($0.rawValue) }
+                            }
+                            .labelsHidden()
+                            .frame(width: 110)
                         }
                         if case .custom = settings.appTones[app.id] {
-                            TextField("语气说明", text: Binding(
+                            TextField("输入该应用的语气说明…", text: Binding(
                                 get: {
                                     if case .custom(let value) = settings.appTones[app.id] { return value }
                                     return ""
                                 },
                                 set: { settings.setTone(.custom($0), for: app.id) }
                             ))
+                            .textFieldStyle(.roundedBorder)
+                            .padding(.leading, 32)
                         }
                     }
+                    .padding(.vertical, 2)
                 }
+            } header: {
+                Text("按应用自动调整语气")
+            } footer: {
+                Text("声落会根据你正在编辑的应用切换输出语气；设置为「默认」时遵循通用页的个人风格。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
