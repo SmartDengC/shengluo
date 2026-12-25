@@ -41,6 +41,7 @@ final class Recording: NSObject, AVAudioRecorderDelegate {
             ])
             self.recorder = recorder
             recorder.delegate = self
+            recorder.isMeteringEnabled = true
             guard recorder.prepareToRecord(), recorder.record(forDuration: Self.maxDuration) else {
                 throw VoiceError.recording
             }
@@ -62,6 +63,14 @@ final class Recording: NSObject, AVAudioRecorderDelegate {
     func discard() {
         stop()
         removeFile()
+    }
+
+    func normalizedPower() -> Double {
+        guard let recorder, recorder.isRecording else { return 0 }
+        recorder.updateMeters()
+        let db = Double(recorder.averagePower(forChannel: 0))
+        let clamped = min(max((db + 46.0) / 38.0, 0.0), 1.0)
+        return pow(clamped, 1.15)
     }
 
     private func stop() {

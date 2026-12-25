@@ -8,50 +8,137 @@ struct InputTarget {
         case protected, unknown, safe(InputTarget?)
     }
 
+    enum InsertionResult: Equatable {
+        case inserted, dispatched, failed
+    }
+
+    private struct WindowPaste {
+        let windowID: CGWindowID?
+        let keyDownCount: UInt32
+        let mouseDownCount: UInt32
+        var stoppedByShortcut = false
+    }
+
     let pid: pid_t
-    private let element: AXUIElement
-    private let window: AXUIElement
+    private let element: AXUIElement?
+    private let window: AXUIElement?
     private let role: String
     private let value: String
     private let range: NSRange?
     private let selectedText: String
     private let allowsPaste: Bool
+    let isClipboardFallback: Bool
+    private var windowPaste: WindowPaste? = nil
     private static var pasteInProgress = false
 
     var selection: String { selectedText }
-    var isEditable: Bool { range != nil }
+    var isEditable: Bool { range != nil || isClipboardFallback }
 
-    static func capture(includeReadOnly: Bool = false) -> Focus {
-        if IsSecureEventInputEnabled() { return .protected }
-        guard AXIsProcessTrusted(),
-              let runningApp = NSWorkspace.shared.frontmostApplication else { return .unknown }
+    static func capture(includeReadOnly: Bool = false, logFailures: Bool = false,
+                        trace: Diagnostics.InputTrace? = nil) -> Focus {
+        let runningApp = NSWorkspace.shared.frontmostApplication
+        func logFailure(_ check: String, _ detail: String = "") {
+            guard logFailures else { return }
+            Diagnostics.record("input_capture_failed \(diagnosticApplication(runningApp)) check=\(check)\(detail)",
+                               trace: trace)
+        }
+
+        if IsSecureEventInputEnabled() {
+            logFailure("secure_event_input_enabled")
+            return .protected
+        }
+        guard AXIsProcessTrusted() else {
+            logFailure("AXIsProcessTrusted")
+            return .unknown
+        }
+        guard let runningApp else {
+            logFailure("frontmost_application_unavailable")
+            return .unknown
+        }
         let pid = runningApp.processIdentifier
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.5)
-        var focusedElement = axElement(app, kAXFocusedUIElementAttribute)
+        var appFocusError = "none"
+        var focusedElement = axElement(app, kAXFocusedUIElementAttribute) { appFocusError = $0 }
         if focusedElement == nil {
-            // Wake up lazy accessibility trees in Electron/Chromium apps (e.g. Antigravity, Codex, VS Code).
+            // Wake up lazy accessibility trees in Electron, Chromium, and cross-platform apps.
             AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-            focusedElement = axElement(app, kAXFocusedUIElementAttribute)
+            AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+            focusedElement = axElement(app, kAXFocusedUIElementAttribute) { appFocusError = $0 }
         }
-        guard let element = focusedElement else { return .unknown }
+        var systemFocusError = "none"
+        if focusedElement == nil {
+            let systemWide = AXUIElementCreateSystemWide()
+            AXUIElementSetMessagingTimeout(systemWide, 0.35)
+            if let candidate = axElement(systemWide, kAXFocusedUIElementAttribute, onFailure: { systemFocusError = $0 }) {
+                var candidatePID: pid_t = 0
+                let status = AXUIElementGetPid(candidate, &candidatePID)
+                if status == .success, candidatePID == pid {
+                    focusedElement = candidate
+                } else {
+                    systemFocusError = status == .success ? "pid_mismatch" : String(status.rawValue)
+                }
+            }
+        }
+        guard let element = focusedElement else {
+            logFailure("AXFocusedUIElement", " app_ax=\(appFocusError) system_ax=\(systemFocusError)")
+            return .unknown
+        }
         var elementPID: pid_t = 0
-        guard AXUIElementGetPid(element, &elementPID) == .success, elementPID == pid,
-              let role = read(element, kAXRoleAttribute) as? String else { return .unknown }
+        let pidStatus = AXUIElementGetPid(element, &elementPID)
+        guard pidStatus == .success, elementPID == pid else {
+            logFailure("AXUIElementGetPid", pidStatus == .success ? " reason=pid_mismatch" : " ax=\(pidStatus.rawValue)")
+            return .unknown
+        }
+        var roleError = "unexpected_type"
+        guard let role = read(element, kAXRoleAttribute, onFailure: { roleError = $0 }) as? String else {
+            logFailure("AXRole", " ax=\(roleError)")
+            return .unknown
+        }
 
-        if isProtected(element) { return .protected }
-        guard let window = axElement(app, kAXFocusedWindowAttribute) else { return .safe(nil) }
+        if isProtected(element) {
+            logFailure("protected_focus")
+            return .protected
+        }
+        var windowError = "none"
+        let window = axElement(app, kAXFocusedWindowAttribute) { windowError = $0 }
         let editor = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role)
-        if editor, let value = editorValue(element) {
+        var valueError = "unexpected_type"
+        if let window, editor, let value = editorValue(element, onFailure: { valueError = $0 }) {
             let valueSettable = settable(element, kAXValueAttribute)
             let allowsPaste = canPaste(element, within: window, valueSettable: valueSettable)
             let canFillEmpty = !includeReadOnly && valueSettable && role == kAXTextAreaRole && value.isEmpty
-            let range = selectedRange(element) ?? (canFillEmpty ? NSRange(location: 0, length: 0) : nil)
-            if let range, let text = selectedText(in: value, range: range),
-               canSetText(element, role: role) || canFillEmpty || (!includeReadOnly && allowsPaste) {
-                return .safe(InputTarget(pid: pid, element: element, window: window, role: role,
-                                         value: value, range: range, selectedText: text, allowsPaste: allowsPaste))
+            var rangeError = "unexpected_type"
+            let range = selectedRange(element, onFailure: { rangeError = $0 }) ??
+                (canFillEmpty ? NSRange(location: 0, length: 0) : nil)
+            if let range {
+                if let text = selectedText(in: value, range: range) {
+                    if canSetText(element, role: role) || canFillEmpty || allowsPaste {
+                        return .safe(InputTarget(pid: pid, element: element, window: window, role: role,
+                                                 value: value, range: range, selectedText: text,
+                                                 allowsPaste: allowsPaste, isClipboardFallback: false))
+                    }
+                    if logFailures {
+                        let attributes = [kAXSelectedTextAttribute, kAXValueAttribute, kAXSelectedTextRangeAttribute]
+                        let statuses = attributes.map { attribute in
+                            var writable = DarwinBoolean(false)
+                            let status = AXUIElementIsAttributeSettable(element, attribute as CFString, &writable)
+                            return "\(attribute)=\(status == .success ? String(writable.boolValue) : String(status.rawValue))"
+                        }.joined(separator: " ")
+                        logFailure("editor_write_capability", " role=\(role) \(statuses) paste_eligible=\(allowsPaste)")
+                    }
+                } else {
+                    logFailure("AXSelectedTextRange", " reason=outside_text_boundaries role=\(role)")
+                }
+            } else {
+                logFailure("AXSelectedTextRange", " ax=\(rangeError) role=\(role)")
             }
+        } else if window == nil {
+            logFailure("AXFocusedWindow", " ax=\(windowError) role=\(role)")
+        } else if !editor {
+            logFailure("AXRole", " reason=unsupported_editor_role role=\(role)")
+        } else {
+            logFailure("AXValue", " ax=\(valueError) role=\(role)")
         }
         guard includeReadOnly else { return .safe(nil) }
 
@@ -61,12 +148,161 @@ struct InputTarget {
             guard let current = provider else { break }
             if let text = read(current, kAXSelectedTextAttribute) as? String, !text.isEmpty, !isProtected(current) {
                 return .safe(InputTarget(pid: pid, element: current, window: window, role: role,
-                                         value: "", range: nil, selectedText: text, allowsPaste: false))
+                                         value: "", range: nil, selectedText: text,
+                                         allowsPaste: false, isClipboardFallback: false))
             }
-            if CFEqual(current, window) { break }
+            if let window, CFEqual(current, window) { break }
             provider = axElement(current, kAXParentAttribute)
         }
         return .safe(nil)
+    }
+
+    /// Fallback selection capture via simulated Cmd+C (restoring clipboard immediately)
+    /// for apps like WeChat 4.x / Qt / custom editors that do not expose AX selection attributes.
+    static func captureSelectionByCopy() async -> InputTarget? {
+        guard !IsSecureEventInputEnabled(), AXIsProcessTrusted(), !pasteInProgress,
+              let runningApp = NSWorkspace.shared.frontmostApplication else { return nil }
+        let pid = runningApp.processIdentifier
+        guard pid != ProcessInfo.processInfo.processIdentifier else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        if let focused = axElement(app, kAXFocusedUIElementAttribute), isProtected(focused) {
+            return nil
+        }
+        let window = axElement(app, kAXFocusedWindowAttribute)
+
+        let pasteboard = NSPasteboard.general
+        guard let snapshot = ClipboardSnapshot(pasteboard) else { return nil }
+        let source = CGEventSource(stateID: .privateState)
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_C), keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_C), keyDown: false) else {
+            return nil
+        }
+
+        pasteInProgress = true
+        defer { pasteInProgress = false }
+
+        pasteboard.clearContents()
+        let baseline = pasteboard.changeCount
+        down.flags = .maskCommand
+        up.flags = .maskCommand
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
+
+        var copied: String?
+        for _ in 0..<12 {
+            try? await Task.sleep(for: .milliseconds(15))
+            if pasteboard.changeCount != baseline {
+                copied = pasteboard.string(forType: .string)
+                break
+            }
+        }
+        snapshot.restore(to: pasteboard, ifUnchangedSince: pasteboard.changeCount)
+
+        guard let text = copied, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        return InputTarget(
+            pid: pid, element: nil, window: window, role: "",
+            value: "", range: nil, selectedText: text,
+            allowsPaste: true, isClipboardFallback: true
+        )
+    }
+
+    static func captureWeChatWindow(_ runningApp: NSRunningApplication?) -> InputTarget? {
+        guard let runningApp, runningApp.bundleIdentifier == "com.tencent.xinWeChat", AXIsProcessTrusted(),
+              isFrontmost(runningApp.processIdentifier) else { return nil }
+        let pid = runningApp.processIdentifier
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.2)
+        // Only use this fallback when WeChat exposes no focused AX element.
+        guard axElement(app, kAXFocusedUIElementAttribute) == nil else { return nil }
+        let window = axElement(app, kAXFocusedWindowAttribute)
+        let windowID = frontWindowID(pid: pid)
+        guard window != nil || windowID != nil else { return nil }
+        return InputTarget(pid: pid, element: nil, window: window, role: "",
+                           value: "", range: nil, selectedText: "", allowsPaste: true, isClipboardFallback: true,
+                           windowPaste: WindowPaste(windowID: windowID, keyDownCount: eventCount(.keyDown),
+                                                    mouseDownCount: mouseDownCount()))
+    }
+
+    private static func frontWindowID(pid: pid_t) -> CGWindowID? {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let windows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+            return nil
+        }
+        return windows.first {
+            ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ($0[kCGWindowLayer as String] as? Int) == 0
+        }?[kCGWindowNumber as String] as? CGWindowID
+    }
+
+    private static func eventCount(_ type: CGEventType) -> UInt32 {
+        CGEventSource.counterForEventType(.combinedSessionState, eventType: type)
+    }
+
+    private static func mouseDownCount() -> UInt32 {
+        eventCount(.leftMouseDown) &+ eventCount(.rightMouseDown) &+ eventCount(.otherMouseDown)
+    }
+
+    /// Paste-based target for apps (WeChat, QQ, other Qt/custom-drawn editors) whose input box
+    /// does not expose accessibility text attributes. The text is inserted with Cmd+V into
+    /// whatever input currently has keyboard focus in the frontmost app.
+    static func pasteFallback() -> InputTarget? {
+        guard !IsSecureEventInputEnabled(), AXIsProcessTrusted(),
+              let runningApp = NSWorkspace.shared.frontmostApplication else { return nil }
+        let pid = runningApp.processIdentifier
+        guard pid != ProcessInfo.processInfo.processIdentifier else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        if let focused = axElement(app, kAXFocusedUIElementAttribute), isProtected(focused) { return nil }
+        let window = axElement(app, kAXFocusedWindowAttribute)
+        return InputTarget(pid: pid, element: nil, window: window, role: "",
+                           value: "", range: nil, selectedText: "",
+                           allowsPaste: true, isClipboardFallback: true)
+    }
+
+    func isStillFrontmostWindow() -> Bool {
+        frontmostWindowFailure() == nil
+    }
+
+    mutating func noteRecordingStoppedByShortcut() {
+        windowPaste?.stoppedByShortcut = true
+    }
+
+    static func windowPasteKeyboardFailure(keyDowns: UInt32, stoppedByShortcut: Bool) -> String? {
+        // Window Server can account for the start shortcut after target capture.
+        // The stop shortcut gets its own allowance only after its callback runs.
+        let allowed: UInt32 = stoppedByShortcut ? 2 : 1
+        return keyDowns <= allowed ? nil : "keyboard_activity key_downs=\(keyDowns) allowed=\(allowed)"
+    }
+
+    func frontmostWindowFailure(checkKeyboard: Bool = true) -> String? {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+            return "frontmost_application_changed"
+        }
+        guard !IsSecureEventInputEnabled() else { return "secure_event_input_enabled" }
+        if let windowPaste {
+            if let windowID = windowPaste.windowID {
+                guard let currentWindowID = Self.frontWindowID(pid: pid) else { return "onscreen_window_unavailable" }
+                guard currentWindowID == windowID else { return "onscreen_window_changed" }
+            }
+            let clicks = Self.mouseDownCount() &- windowPaste.mouseDownCount
+            guard clicks == 0 else { return "mouse_activity clicks=\(clicks)" }
+            if checkKeyboard {
+                let keyDowns = Self.eventCount(.keyDown) &- windowPaste.keyDownCount
+                if let failure = Self.windowPasteKeyboardFailure(keyDowns: keyDowns,
+                                                                stoppedByShortcut: windowPaste.stoppedByShortcut) {
+                    return failure
+                }
+            }
+        }
+        guard let window else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.2)
+        guard let focusedWindow = Self.axElement(app, kAXFocusedWindowAttribute) else {
+            return windowPaste == nil || windowPaste?.windowID != nil ? nil : "AXFocusedWindow_unavailable"
+        }
+        return CFEqual(window, focusedWindow) ? nil : "AXFocusedWindow_changed"
     }
 
     static func selectedText(in value: String, range: NSRange) -> String? {
@@ -91,9 +327,34 @@ struct InputTarget {
     }
 
     func matches(_ current: InputTarget) -> Bool {
-        isEditable && current.isEditable && pid == current.pid &&
-            CFEqual(window, current.window) && CFEqual(element, current.element) &&
-            range == current.range && value.utf16.elementsEqual(current.value.utf16)
+        mismatch(with: current) == nil
+    }
+
+    func mismatch(with current: InputTarget) -> String? {
+        guard pid == current.pid else { return "application_changed" }
+        if isClipboardFallback || current.isClipboardFallback {
+            if let window, let currentWindow = current.window, !CFEqual(window, currentWindow) {
+                return "focused_window_changed"
+            }
+            return nil
+        }
+        guard isEditable, current.isEditable else { return "editor_unavailable" }
+        guard let window, let currentWindow = current.window, CFEqual(window, currentWindow) else {
+            return "focused_window_changed"
+        }
+        guard let element, let currentElement = current.element, CFEqual(element, currentElement) else {
+            return "focused_element_changed"
+        }
+        guard range == current.range else { return "selected_range_changed" }
+        return value.utf16.elementsEqual(current.value.utf16) ? nil : "editor_value_changed"
+    }
+
+    var diagnosticApplication: String {
+        Self.diagnosticApplication(NSRunningApplication(processIdentifier: pid), fallbackPID: pid)
+    }
+
+    static func diagnosticApplication(_ app: NSRunningApplication?, fallbackPID: pid_t = 0, prefix: String = "") -> String {
+        "\(prefix)app=\(app?.bundleIdentifier ?? "unknown") \(prefix)pid=\(app?.processIdentifier ?? fallbackPID)"
     }
 
     func insertedText(_ text: String) -> InsertedText? {
@@ -107,7 +368,8 @@ struct InputTarget {
     }
 
     func currentValue() -> String? {
-        guard isEditable, Self.isFrontmost(pid), AXIsProcessTrusted() else { return nil }
+        guard isEditable, !isClipboardFallback, let window, let element,
+              Self.isFrontmost(pid), AXIsProcessTrusted() else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.15)
         guard let focusedWindow = Self.axElement(app, kAXFocusedWindowAttribute), CFEqual(window, focusedWindow),
@@ -117,7 +379,7 @@ struct InputTarget {
     }
 
     func replace(with text: String) -> Bool {
-        guard let range else { return false }
+        guard let range, let element, let window else { return false }
         if Self.settable(element, kAXSelectedTextAttribute) {
             guard case .safe(let current?) = Self.capture(), matches(current),
                   Self.isFrontmost(pid) else { return false }
@@ -133,7 +395,8 @@ struct InputTarget {
             return false
         }
         if case .safe(let updated?) = Self.capture(), pid == updated.pid,
-           CFEqual(window, updated.window), CFEqual(element, updated.element),
+           let updatedWindow = updated.window, let updatedElement = updated.element,
+           CFEqual(window, updatedWindow), CFEqual(element, updatedElement),
            updated.value.utf16.elementsEqual(replacement.utf16) {
             var caret = CFRange(location: range.location + text.utf16.count, length: 0)
             if let position = AXValueCreate(.cfRange, &caret) {
@@ -143,21 +406,35 @@ struct InputTarget {
         return true
     }
 
-    func insert(_ text: String) async -> Bool {
-        if role == kAXTextAreaRole, value.isEmpty, Self.settable(element, kAXValueAttribute),
+    func insert(_ text: String, trace: Diagnostics.InputTrace? = nil) async -> InsertionResult {
+        if isClipboardFallback {
+            guard await pasteDirect(text, trace: trace) else { return .failed }
+            return windowPaste == nil ? .inserted : .dispatched
+        }
+        // Rich web editors may accept AXValue without committing the edit to
+        // their document model. Pasting goes through their normal input events.
+        if allowsPaste, let inserted = await pasteIntoEditor(text, trace: trace) { return inserted ? .inserted : .failed }
+        if let element, role == kAXTextAreaRole, value.isEmpty, Self.settable(element, kAXValueAttribute),
            case .safe(let current?) = Self.capture(), matches(current), Self.isFrontmost(pid),
            AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString) == .success {
             // Web editors can apply AXValue asynchronously. Avoid issuing a second write.
-            return await verifyInsertion(text)
+            let verified = await verifyInsertion(InsertedText(prefix: "", inserted: text, suffix: ""), trace: trace)
+            Diagnostics.record(verified ? "input_ax_value_verified" : "input_ax_value_unverified", trace: trace)
+            return verified ? .inserted : .failed
         }
-        if replace(with: text) { return true }
-        guard allowsPaste, !Self.pasteInProgress, let expected = insertedText(text)?.value,
-              let down = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
-              let up = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else { return false }
+        return replace(with: text) ? .inserted : .failed
+    }
+
+    // Nil means no event was sent, so a direct accessibility write is still safe.
+    private func pasteIntoEditor(_ text: String, trace: Diagnostics.InputTrace?) async -> Bool? {
+        let source = CGEventSource(stateID: .privateState)
+        guard !Self.pasteInProgress, let expected = insertedText(text),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else { return nil }
         let pasteboard = NSPasteboard.general
         guard let clipboard = ClipboardSnapshot(pasteboard), !Task.isCancelled,
               case .safe(let current?) = Self.capture(), current.allowsPaste, matches(current), Self.isFrontmost(pid),
-              pasteboard.changeCount == clipboard.changeCount else { return false }
+              pasteboard.changeCount == clipboard.changeCount else { return nil }
 
         Self.pasteInProgress = true
         defer { Self.pasteInProgress = false }
@@ -165,27 +442,125 @@ struct InputTarget {
         let written = pasteboard.setString(text, forType: .string)
         let changeCount = pasteboard.changeCount
         defer { clipboard.restore(to: pasteboard, ifUnchangedSince: changeCount) }
-        guard written, Self.isFrontmost(pid) else { return false }
+        guard written, !Task.isCancelled,
+              case .safe(let confirmed?) = Self.capture(), matches(confirmed),
+              Self.isFrontmost(pid), pasteboard.changeCount == changeCount else { return nil }
         down.flags = .maskCommand
         up.flags = .maskCommand
-        down.postToPid(pid)
-        up.postToPid(pid)
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
 
         // Keep the text available until the target consumes the paste event.
-        return await verifyInsertion(expected)
+        let verified = await verifyInsertion(expected, trace: trace)
+        Diagnostics.record(verified ? "input_paste_verified" : "input_paste_unverified", trace: trace)
+        return verified
     }
 
-    private func verifyInsertion(_ expected: String) async -> Bool {
-        for _ in 0..<10 {
-            try? await Task.sleep(for: .milliseconds(50))
-            guard !Task.isCancelled, let updated = currentValue() else { return false }
-            if updated.utf16.elementsEqual(expected.utf16) { return true }
+    private func pasteDirect(_ text: String, trace: Diagnostics.InputTrace?) async -> Bool {
+        func blocked(_ reason: String, phase: String = "prepare") -> Bool {
+            Diagnostics.record("input_paste_blocked phase=\(phase) reason=\(reason)", trace: trace)
+            return false
         }
+        guard !Self.pasteInProgress else { return blocked("another_paste_in_progress") }
+        if let reason = frontmostWindowFailure() { return blocked(reason) }
+        guard AXIsProcessTrusted() else { return blocked("accessibility_permission_missing") }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.2)
+        if let focused = Self.axElement(app, kAXFocusedUIElementAttribute), Self.isProtected(focused) {
+            return blocked("protected_focus")
+        }
+        let source = CGEventSource(stateID: .privateState)
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else {
+            return blocked("keyboard_event_unavailable")
+        }
+        let pasteboard = NSPasteboard.general
+        guard let clipboard = ClipboardSnapshot(pasteboard) else { return blocked("clipboard_snapshot_unavailable") }
+        guard !Task.isCancelled else { return blocked("cancelled") }
+
+        Self.pasteInProgress = true
+        defer { Self.pasteInProgress = false }
+        pasteboard.clearContents()
+        let written = pasteboard.setString(text, forType: .string)
+        let changeCount = pasteboard.changeCount
+        defer { clipboard.restore(to: pasteboard, ifUnchangedSince: changeCount) }
+        guard written else { return blocked("clipboard_write_failed", phase: "dispatch") }
+        guard !Task.isCancelled else { return blocked("cancelled", phase: "dispatch") }
+        if let reason = frontmostWindowFailure() { return blocked(reason, phase: "dispatch") }
+        guard pasteboard.changeCount == changeCount else { return blocked("clipboard_changed", phase: "dispatch") }
+        down.flags = .maskCommand
+        up.flags = .maskCommand
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
+        try? await Task.sleep(for: windowPaste == nil ? .milliseconds(160) : .milliseconds(350))
+        if windowPaste != nil { Diagnostics.record("input_paste_dispatched", trace: trace) }
+        return true
+    }
+
+    private func verifyInsertion(_ expected: InsertedText, trace: Diagnostics.InputTrace?) async -> Bool {
+        let webTextArea = allowsPaste && role == kAXTextAreaRole
+        var readValue = false
+        for _ in 0..<15 {
+            try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled, Self.isFrontmost(pid) else { return false }
+            // Pasting can move the focused accessibility node within a rich editor.
+            // Verify the captured element itself in the original frontmost window.
+            guard let element, window != nil, isStillFrontmostWindow(), !Self.isProtected(element) else { continue }
+            let updated = Self.editorValue(element)
+            if let updated {
+                readValue = true
+                if Self.insertionMatches(updated, expected: expected.value, webTextArea: webTextArea) { return true }
+            }
+            if webTextArea, let range, let caret = Self.selectedRange(element),
+               let insertedRange = Self.insertionReadbackRange(start: range.location,
+                                                              caret: caret, text: expected.inserted),
+               Self.selectedText(in: value, range: insertedRange) != expected.inserted {
+                if let updated, let segment = Self.selectedText(in: updated, range: insertedRange),
+                   Self.insertionMatches(segment, expected: expected.inserted, webTextArea: true) { return true }
+                if let segment = Self.stringForRange(insertedRange, on: element),
+                   Self.insertionMatches(segment, expected: expected.inserted, webTextArea: true) { return true }
+            }
+        }
+        let reason = readValue ? "editor_value_mismatch" : "editor_value_unavailable"
+        Diagnostics.record("input_verification_failed reason=\(reason)", trace: trace)
         return false
     }
 
+    static func insertionReadbackRange(start: Int, caret: NSRange, text: String) -> NSRange? {
+        guard !text.isEmpty, start >= 0, caret.length == 0, caret.location > start,
+              caret.location != NSNotFound, caret.location - start == text.utf16.count else { return nil }
+        return NSRange(location: start, length: caret.location - start)
+    }
+
+    private static func stringForRange(_ range: NSRange, on element: AXUIElement) -> String? {
+        var bounds = CFRange(location: range.location, length: range.length)
+        guard let argument = AXValueCreate(.cfRange, &bounds) else { return nil }
+        var value: CFTypeRef?
+        let status = AXUIElementCopyParameterizedAttributeValue(
+            element, kAXStringForRangeParameterizedAttribute as CFString, argument, &value
+        )
+        guard status == .success else { return nil }
+        return value as? String
+    }
+
+    static func insertionMatches(_ value: String, expected: String, webTextArea: Bool) -> Bool {
+        if value.utf16.elementsEqual(expected.utf16) { return true }
+        guard webTextArea else { return false }
+
+        func normalized(_ text: String) -> String {
+            text.replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+                .replacingOccurrences(of: "\u{00A0}", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{200B}\u{FEFF}")))
+        }
+
+        let expected = normalized(expected)
+        return !expected.isEmpty && normalized(value).utf16.elementsEqual(expected.utf16)
+    }
+
     func observeChanges(_ invalidate: @escaping () -> Void) -> InputObserver? {
-        InputObserver(pid: pid, element: element, invalidate: invalidate)
+        guard let element else { return nil }
+        return InputObserver(pid: pid, element: element, invalidate: invalidate)
     }
 
     private static func isFrontmost(_ pid: pid_t) -> Bool {
@@ -205,19 +580,30 @@ struct InputTarget {
         return IsSecureEventInputEnabled()
     }
 
-    private static func read(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
+    private static func read(_ element: AXUIElement, _ attribute: String,
+                             onFailure: ((String) -> Void)? = nil) -> CFTypeRef? {
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }
+        let status = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
+        guard status == .success, let value else {
+            onFailure?(status == .success ? "no_value" : String(status.rawValue))
+            return nil
+        }
         return value
     }
 
-    private static func axElement(_ element: AXUIElement, _ attribute: String) -> AXUIElement? {
-        guard let value = read(element, attribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    private static func axElement(_ element: AXUIElement, _ attribute: String,
+                                  onFailure: ((String) -> Void)? = nil) -> AXUIElement? {
+        guard let value = read(element, attribute, onFailure: onFailure) else { return nil }
+        guard CFGetTypeID(value) == AXUIElementGetTypeID() else {
+            onFailure?("unexpected_type")
+            return nil
+        }
         return (value as! AXUIElement)
     }
 
-    private static func selectedRange(_ element: AXUIElement) -> NSRange? {
-        guard let value = read(element, kAXSelectedTextRangeAttribute), CFGetTypeID(value) == AXValueGetTypeID() else {
+    private static func selectedRange(_ element: AXUIElement, onFailure: ((String) -> Void)? = nil) -> NSRange? {
+        guard let value = read(element, kAXSelectedTextRangeAttribute, onFailure: onFailure),
+              CFGetTypeID(value) == AXValueGetTypeID() else {
             return nil
         }
         var range = CFRange()
@@ -225,8 +611,8 @@ struct InputTarget {
         return NSRange(location: range.location, length: range.length)
     }
 
-    private static func editorValue(_ element: AXUIElement) -> String? {
-        let value = read(element, kAXValueAttribute) as? String
+    private static func editorValue(_ element: AXUIElement, onFailure: ((String) -> Void)? = nil) -> String? {
+        let value = read(element, kAXValueAttribute, onFailure: onFailure) as? String
         if (value == nil || value == read(element, kAXPlaceholderValueAttribute) as? String),
            read(element, kAXNumberOfCharactersAttribute) as? Int == 0 {
             return ""
@@ -270,13 +656,24 @@ struct ClipboardSnapshot {
         var copies: [NSPasteboardItem] = []
         for item in pasteboard.pasteboardItems ?? [] {
             let copy = NSPasteboardItem()
-            for type in item.types {
-                guard let data = item.data(forType: type), copy.setData(data, forType: type) else { return nil }
+            var copiedAny = false
+            for type in item.types where Self.isValidUTI(type.rawValue) {
+                if let data = item.data(forType: type), copy.setData(data, forType: type) {
+                    copiedAny = true
+                }
             }
-            copies.append(copy)
+            if copiedAny {
+                copies.append(copy)
+            } else if !item.types.isEmpty {
+                return nil
+            }
         }
         guard pasteboard.changeCount == changeCount else { return nil }
         items = copies
+    }
+
+    private static func isValidUTI(_ raw: String) -> Bool {
+        !raw.isEmpty && raw.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == ".") }
     }
 
     func restore(to pasteboard: NSPasteboard, ifUnchangedSince changeCount: Int) {

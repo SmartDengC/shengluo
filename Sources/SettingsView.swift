@@ -86,7 +86,7 @@ struct SettingsView: View {
                         Text("智能听写")
                         Text("自动补标点、去除口头禅并整理口述纠正。")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(AdaptivePalette.secondaryText)
                     }
                 }
                 Toggle(isOn: $settings.soundEnabled) {
@@ -94,14 +94,14 @@ struct SettingsView: View {
                         Text("提示音")
                         Text("开始和结束录音时播放简短提示音。")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(AdaptivePalette.secondaryText)
                     }
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     TextField("个人风格", text: $settings.styleDescription, prompt: Text("例如保留口语语气，少用感叹号"))
                     Text("用于指导润色与改写时的表达偏好，留空则使用默认风格。")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AdaptivePalette.secondaryText)
                 }
                 .padding(.vertical, 2)
             }
@@ -123,16 +123,17 @@ struct SettingsView: View {
         action: @escaping () -> Void
     ) -> some View {
         HStack(spacing: 12) {
+            let tint = granted ? AdaptivePalette.ready : AdaptivePalette.attention
             Image(systemName: icon)
                 .font(.body)
-                .foregroundStyle(granted ? Color.green : Color.orange)
+                .foregroundStyle(tint)
                 .frame(width: 24, height: 24)
-                .background((granted ? Color.green : Color.orange).opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                 Text(description)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AdaptivePalette.secondaryText)
             }
             Spacer()
             StatusBadge(text: granted ? "已授权" : "待授权", tone: granted ? .ready : .attention)
@@ -168,7 +169,7 @@ private struct BailianSettings: View {
             TextField("业务空间 ID", text: $workspace)
             Text("填写百炼华北 2（北京）的业务空间 ID，或输入 dashscope.aliyuncs.com。")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(AdaptivePalette.secondaryText)
             SecureField("API Key", text: $key, prompt: Text("留空以保留已保存的密钥"))
             HStack(spacing: 8) {
                 Button("保存") { save() }
@@ -217,7 +218,7 @@ private struct BailianSettings: View {
         } footer: {
             Text("音频和待处理文本按功能需要发送到百炼。API Key 安全保存在系统钥匙串中。")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(AdaptivePalette.secondaryText)
         }
         .onAppear { workspace = settings.workspace }
     }
@@ -296,7 +297,7 @@ private struct ShortcutSettings: View {
                                 .fontWeight(.medium)
                             Text(action.summary)
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(AdaptivePalette.secondaryText)
                         }
                         Spacer()
                         if let label = settings.shortcuts[action]?.label {
@@ -332,7 +333,7 @@ private struct ShortcutSettings: View {
             } footer: {
                 Text("在任意应用中按下快捷键开始说话，再按一次结束录音。录音或处理中按 Esc 可随时取消。")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AdaptivePalette.secondaryText)
             }
         }
         .formStyle(.grouped)
@@ -645,7 +646,7 @@ private struct HistorySettings: View {
                                             copied == entry.id ? "已复制" : "复制",
                                             systemImage: copied == entry.id ? "checkmark" : "doc.on.doc"
                                         )
-                                        .foregroundStyle(copied == entry.id ? Color.green : Color.primary)
+                                        .foregroundStyle(copied == entry.id ? AdaptivePalette.ready : Color.primary)
                                     }
                                     Button(role: .destructive) {
                                         settings.deleteHistory(entry.id)

@@ -4,10 +4,21 @@ import OSLog
 enum Diagnostics {
     private static let logger = Logger(subsystem: "com.shengluo.mac", category: "runtime")
 
+    struct InputTrace {
+        let id = String(UUID().uuidString.prefix(8)).lowercased()
+        let action: String
+        let application: String
+    }
+
     static func record(_ event: String) {
-        logger.info("\(event, privacy: .public)")
-        // Callers provide fixed event names, status codes and timings only.
-        Sink.shared.write(event)
+        record(event, trace: nil)
+    }
+
+    static func record(_ event: String, trace: InputTrace?) {
+        let line = trace.map { "\(event) session=\($0.id) action=\($0.action) \($0.application)" } ?? event
+        logger.info("\(line, privacy: .public)")
+        // Callers provide diagnostic metadata only, including app identifiers and AX role names.
+        Sink.shared.write(line)
     }
 
     private final class Sink: @unchecked Sendable {

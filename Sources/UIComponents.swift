@@ -1,6 +1,29 @@
 import AppKit
 import SwiftUI
 
+/// Returns a color that automatically adapts between crisp high-contrast Light Mode
+/// and luminous Dark Mode values without requiring view environment plumbing.
+enum AdaptivePalette {
+    static func color(light: (CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat)) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let rgb = isDark ? dark : light
+            return NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1.0)
+        })
+    }
+
+    static let ready = color(light: (0.07, 0.45, 0.21), dark: (0.30, 0.85, 0.48))       // Deep forest green / mint green
+    static let readyTint = color(light: (0.11, 0.56, 0.27), dark: (0.28, 0.82, 0.46))
+    static let attention = color(light: (0.68, 0.34, 0.02), dark: (1.0, 0.68, 0.25))    // Deep amber / warm orange
+    static let error = color(light: (0.72, 0.11, 0.11), dark: (1.0, 0.42, 0.42))        // Deep crimson / soft red
+    static let secondaryText = color(light: (0.28, 0.28, 0.30), dark: (0.72, 0.72, 0.76))
+
+    static let dictate = color(light: (0.08, 0.36, 0.78), dark: (0.42, 0.68, 1.0))
+    static let translate = color(light: (0.04, 0.46, 0.48), dark: (0.34, 0.82, 0.82))
+    static let rewrite = color(light: (0.68, 0.34, 0.02), dark: (1.0, 0.68, 0.25))
+    static let ask = color(light: (0.28, 0.24, 0.74), dark: (0.60, 0.58, 1.0))
+}
+
 /// Lightweight status capsule with a colored dot and concise text label.
 struct StatusBadge: View {
     enum Tone {
@@ -11,10 +34,19 @@ struct StatusBadge: View {
 
         var color: Color {
             switch self {
-            case .ready: .green
-            case .attention: .orange
-            case .error: .red
-            case .neutral: .secondary
+            case .ready: AdaptivePalette.ready
+            case .attention: AdaptivePalette.attention
+            case .error: AdaptivePalette.error
+            case .neutral: AdaptivePalette.secondaryText
+            }
+        }
+
+        var backgroundColor: Color {
+            switch self {
+            case .ready: AdaptivePalette.readyTint.opacity(0.13)
+            case .attention: AdaptivePalette.attention.opacity(0.13)
+            case .error: AdaptivePalette.error.opacity(0.12)
+            case .neutral: Color.primary.opacity(0.07)
             }
         }
     }
@@ -28,12 +60,12 @@ struct StatusBadge: View {
                 .fill(tone.color)
                 .frame(width: 6, height: 6)
             Text(text)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(tone == .neutral ? Color.secondary : tone.color)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(tone.color)
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(tone.color.opacity(0.12), in: Capsule())
+        .padding(.vertical, 3.5)
+        .background(tone.backgroundColor, in: Capsule())
     }
 }
 
@@ -118,7 +150,7 @@ struct TabHeader: View {
                 .font(.headline)
             Text(subtitle)
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(AdaptivePalette.secondaryText)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -173,10 +205,10 @@ extension VoiceAction {
 
     var tintColor: Color {
         switch self {
-        case .dictate: .blue
-        case .translate: .teal
-        case .rewrite: .orange
-        case .ask: .indigo
+        case .dictate: AdaptivePalette.dictate
+        case .translate: AdaptivePalette.translate
+        case .rewrite: AdaptivePalette.rewrite
+        case .ask: AdaptivePalette.ask
         }
     }
 }

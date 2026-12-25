@@ -18,7 +18,7 @@ struct LanguageSettings: View {
             } footer: {
                 Text("中英文混说时选择「自动检测」效果更稳定。")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AdaptivePalette.secondaryText)
             }
 
             Section {
@@ -89,7 +89,7 @@ struct LanguageSettings: View {
             } footer: {
                 Text("排在第一位的语言会作为翻译快捷键的默认目标，录音时也可以临时切换。")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AdaptivePalette.secondaryText)
             }
         }
         .formStyle(.grouped)
@@ -181,7 +181,7 @@ struct ToneSettings: View {
             } footer: {
                 Text("声落会根据你正在编辑的应用切换输出语气；设置为「默认」时遵循通用页的个人风格。")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AdaptivePalette.secondaryText)
             }
         }
         .formStyle(.grouped)

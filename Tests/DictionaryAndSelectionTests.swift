@@ -40,6 +40,46 @@ final class DictionaryAndSelectionTests: XCTestCase {
         XCTAssertEqual(InputTarget.edit(text, range: NSRange(location: 1, length: 2), with: "音")?.value, "声音落")
     }
 
+    @MainActor
+    func testWebEditorInsertionToleratesAccessibilityWhitespace() {
+        let transcript = "哈喽，我是小明。"
+        XCTAssertTrue(InputTarget.insertionMatches(transcript + "\u{00A0}\n", expected: transcript, webTextArea: true))
+        XCTAssertTrue(InputTarget.insertionMatches("第一行\r\n第二行\n", expected: "第一行\n第二行", webTextArea: true))
+        XCTAssertFalse(InputTarget.insertionMatches("哈喽，\n", expected: transcript, webTextArea: true))
+        XCTAssertFalse(InputTarget.insertionMatches(transcript + "另有内容", expected: transcript, webTextArea: true))
+        XCTAssertFalse(InputTarget.insertionMatches(transcript + "\n", expected: transcript, webTextArea: false))
+    }
+
+    @MainActor
+    func testInsertionReadbackRangeUsesUTF16AndRequiresTheExpectedCaret() {
+        let inserted = "声😀落"
+        XCTAssertEqual(InputTarget.insertionReadbackRange(start: 3, caret: NSRange(location: 7, length: 0), text: inserted),
+                       NSRange(location: 3, length: 4))
+        XCTAssertNil(InputTarget.insertionReadbackRange(start: 3, caret: NSRange(location: 6, length: 0), text: inserted))
+        XCTAssertNil(InputTarget.insertionReadbackRange(start: 3, caret: NSRange(location: 7, length: 1), text: inserted))
+    }
+
+    @MainActor
+    func testWeChatKeyboardGuardAllowsTheRegisteredStopShortcut() {
+        XCTAssertNil(InputTarget.windowPasteKeyboardFailure(keyDowns: 1, stoppedByShortcut: false))
+        XCTAssertNil(InputTarget.windowPasteKeyboardFailure(keyDowns: 2, stoppedByShortcut: true))
+        XCTAssertNotNil(InputTarget.windowPasteKeyboardFailure(keyDowns: 2, stoppedByShortcut: false))
+        XCTAssertNotNil(InputTarget.windowPasteKeyboardFailure(keyDowns: 3, stoppedByShortcut: true))
+    }
+
+    @MainActor
+    func testMenuOnlyResultIsAvailableWithoutOpeningThePanel() {
+        let result = VoiceController.Result(title: "可复制结果", detail: "", text: "微信回填测试")
+        let menuOnly = VoiceController.Presentation.menuResult(result)
+        XCTAssertEqual(menuOnly.currentResult?.text, result.text)
+        guard case .idle = menuOnly.automaticPanelState else {
+            return XCTFail("A menu-only result must not open the panel.")
+        }
+        guard case .result = VoiceController.Presentation.result(result).automaticPanelState else {
+            return XCTFail("A result that needs user attention must still open the panel.")
+        }
+    }
+
     func testSearchIntentUsesFixedHostsAndEscapesQuery() {
         XCTAssertNil(VoiceSearch.url(for: "我们来搜索一下"))
         let url = VoiceSearch.url(for: "搜索 YouTube: a&b?c")

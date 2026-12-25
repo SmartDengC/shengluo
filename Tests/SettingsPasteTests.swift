@@ -151,4 +151,18 @@ final class ClipboardSnapshotTests: XCTestCase {
 
         XCTAssertEqual(pasteboard.string(forType: .string), "copied later")
     }
+
+    func testIgnoresNonConformantQtUTIStringsWhenValidTextExists() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.declareTypes([.string, NSPasteboard.PasteboardType("com.trolltech.anymime.WeChat_RichEdit_Format")], owner: nil)
+        XCTAssertTrue(pasteboard.setString("wechat text", forType: .string))
+
+        let snapshot = try XCTUnwrap(ClipboardSnapshot(pasteboard))
+        pasteboard.clearContents()
+        XCTAssertTrue(pasteboard.setString("temporary", forType: .string))
+        snapshot.restore(to: pasteboard, ifUnchangedSince: pasteboard.changeCount)
+
+        XCTAssertEqual(pasteboard.string(forType: .string), "wechat text")
+    }
 }

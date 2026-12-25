@@ -12,15 +12,43 @@ final class VoiceController: ObservableObject {
         var canReplace = false
         var needsSetup = false
         var searchURL: URL? = nil
+        var diagnosticReason = "unspecified"
+        var diagnosticTrace: Diagnostics.InputTrace?
     }
 
     enum Presentation {
         case idle
         case busy(String, String, started: Date? = nil)
         case result(Result)
+        case menuResult(Result)
+
+        var currentResult: Result? {
+            switch self {
+            case .result(let result), .menuResult(let result): result
+            case .idle, .busy: nil
+            }
+        }
+
+        var automaticPanelState: Presentation {
+            if case .menuResult = self { return .idle }
+            return self
+        }
     }
 
-    @Published private(set) var presentation: Presentation = .idle
+    @Published private(set) var presentation: Presentation = .idle {
+        didSet {
+            if case .result = presentation {
+                if case .result = oldValue {
+                    // Preserve resultAppPID across in-place result updates.
+                } else {
+                    resultAppPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+                }
+            } else {
+                resultAppPID = nil
+            }
+        }
+    }
+    @Published private(set) var audioLevel: Double = 0
     @Published private(set) var shortcutError: String?
     @Published private(set) var activeAction: VoiceAction?
     @Published private(set) var microphone = AVCaptureDevice.authorizationStatus(for: .audio)
@@ -35,15 +63,32 @@ final class VoiceController: ObservableObject {
     private var observer: InputObserver?
     private var activationObserver: NSObjectProtocol?
     private var focusMonitor: Task<Void, Never>?
+    private var meterTask: Task<Void, Never>?
     private var operation: Task<Void, Never>?
     private var generation = UUID()
     private var request: VoiceRequest?
     private var sessionAudio: Data?
     private var historyID: UUID?
+    private var resultAppPID: pid_t?
+    private(set) var inputTrace: Diagnostics.InputTrace?
+    private var targetLossReason: String?
 
     var recordingLanguage: TranslationLanguage? {
         guard recordingStarted != nil, request?.action == .translate else { return nil }
         return request?.language
+    }
+
+    var translateBannerLanguage: TranslationLanguage? {
+        guard request?.action == .translate else { return nil }
+        return request?.language
+    }
+
+    var isActivelyRecording: Bool {
+        recordingStarted != nil
+    }
+
+    func displayTitle(for language: TranslationLanguage) -> String {
+        settings.textStyle(for: nil).target(language)
     }
     private var retry: Retry?
     private var retryExpiry: Task<Void, Never>?
@@ -68,7 +113,7 @@ final class VoiceController: ObservableObject {
         recording.onEnd = { [weak self] success in
             guard let self, self.recordingStarted != nil else { return }
             if success {
-                self.finishRecording()
+                self.finishRecording(trigger: "recorder_completed")
             } else {
                 self.report(VoiceError.recording)
             }
@@ -101,7 +146,16 @@ final class VoiceController: ObservableObject {
                 guard let self else { return }
                 self.corrections.stop()
                 if let identity { self.settings.noteApp(identity) }
-                if let target = self.target, target.pid != pid { self.invalidateTarget() }
+                if let target = self.target, target.pid != pid {
+                    self.invalidateTarget(reason: "frontmost_application_changed")
+                }
+                if case .result = self.presentation,
+                   let pid,
+                   pid != ProcessInfo.processInfo.processIdentifier,
+                   let originPID = self.resultAppPID,
+                   pid != originPID {
+                    self.dismiss()
+                }
             }
         }
     }
@@ -146,38 +200,29 @@ final class VoiceController: ObservableObject {
         try Bailian(workspace: settings.workspace, apiKey: Credential.read() ?? "")
     }
 
+    func finishActiveRecording() {
+        guard activeAction != nil, recordingStarted != nil else { return }
+        finishRecording(trigger: "panel_button")
+    }
+
     func toggle(_ action: VoiceAction) {
         if let activeAction {
-            if action == activeAction, recordingStarted != nil { finishRecording() }
+            if action == activeAction, recordingStarted != nil {
+                target?.noteRecordingStoppedByShortcut()
+                finishRecording(trigger: "shortcut")
+            }
             return
         }
 
         dismiss()
         corrections.stop()
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        startInputTrace(action, app: frontmost)
         refreshPermissions()
         guard accessibility else {
+            let app = InputTarget.diagnosticApplication(frontmost)
+            Diagnostics.record("input_capture_failed \(app) check=AXIsProcessTrusted", trace: inputTrace)
             report(VoiceError.setup, needsSetup: true, title: "需要辅助功能权限", detail: "授权后才能检查当前输入位置。")
-            return
-        }
-
-        let frontmost = NSWorkspace.shared.frontmostApplication
-        let captured: InputTarget?
-        switch InputTarget.capture(includeReadOnly: action == .rewrite) {
-        case .protected:
-            showProtectedInput()
-            return
-        case .unknown:
-            if action == .rewrite {
-                presentation = .result(Result(title: "无法确认当前输入位置", detail: "请点击输入框或选中文字后再试。"))
-                return
-            }
-            captured = nil
-        case .safe(let input):
-            captured = input
-        }
-        let selection = action == .rewrite ? captured?.selection : nil
-        if action == .rewrite, selection?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
-            presentation = .result(Result(title: "请先选中文字", detail: "在网页、文档或输入框选中文字，再按选区改写快捷键。"))
             return
         }
 
@@ -188,6 +233,29 @@ final class VoiceController: ObservableObject {
             report(error, needsSetup: true)
             return
         }
+
+        let initialCapture = InputTarget.capture(includeReadOnly: action == .rewrite, logFailures: action != .ask,
+                                                 trace: inputTrace)
+        if case .protected = initialCapture {
+            showProtectedInput()
+            return
+        }
+
+        let captured: InputTarget?
+        switch initialCapture {
+        case .protected:
+            showProtectedInput()
+            return
+        case .unknown:
+            captured = (action == .dictate || action == .translate) ? InputTarget.captureWeChatWindow(frontmost) : nil
+        case .safe(let input):
+            captured = input
+        }
+
+        let initialSelection = action == .rewrite ? captured?.selection : nil
+        let needsCopyFallback = action == .rewrite &&
+            initialSelection?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false
+
         do {
             try hotKeys.register(.cancel, shortcut: .escape)
         } catch {
@@ -198,26 +266,61 @@ final class VoiceController: ObservableObject {
         if let appID = frontmost?.bundleIdentifier {
             settings.noteApp(Preferences.AppIdentity(id: appID, name: frontmost?.localizedName ?? appID))
         }
-        request = VoiceRequest(action: action, smart: settings.smartDictation, language: settings.language,
-                               languageHint: settings.sourceLanguage,
-                               style: settings.textStyle(for: frontmost?.bundleIdentifier), selection: selection,
-                               readOnly: captured?.isEditable == false)
+
         activeAction = action
-        if let captured, captured.isEditable, action != .ask {
-            target = captured
-            observer = captured.observeChanges { [weak self] in
-                guard let self, let target = self.target else { return }
-                if case .safe(let current?) = InputTarget.capture(), target.matches(current) { return }
-                self.invalidateTarget()
-            }
-        } else if action == .dictate || action == .translate {
-            Diagnostics.record("input_target_unavailable")
+        let appStyle = settings.textStyle(for: frontmost?.bundleIdentifier)
+        if !needsCopyFallback {
+            request = VoiceRequest(
+                action: action,
+                smart: settings.smartDictation,
+                language: settings.language,
+                languageHint: settings.sourceLanguage,
+                style: appStyle,
+                selection: initialSelection,
+                readOnly: captured?.isEditable == false
+            )
         }
-        monitorFocus()
         let token = generation
         presentation = .busy("正在准备" + action.title, "按 Esc 取消")
         operation = Task { [weak self] in
             guard let self else { return }
+            var resolvedTarget = captured
+            if needsCopyFallback {
+                resolvedTarget = await InputTarget.captureSelectionByCopy()
+                guard self.generation == token else { return }
+            }
+            if (action == .dictate || action == .translate), resolvedTarget?.isEditable != true {
+                // Apps such as WeChat do not expose their input box; fall back to pasting at the caret.
+                resolvedTarget = InputTarget.pasteFallback()
+            }
+            let selection = action == .rewrite ? resolvedTarget?.selection : nil
+            if action == .rewrite, selection?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+                self.resetSession()
+                self.presentResult(Result(title: "请先选中文字", detail: "在网页、文档或输入框选中文字，再按选区改写快捷键。"),
+                                   reason: "rewrite_selection_missing")
+                return
+            }
+
+            self.request = VoiceRequest(
+                action: action,
+                smart: self.settings.smartDictation,
+                language: self.request?.language ?? self.settings.language,
+                languageHint: self.settings.sourceLanguage,
+                style: appStyle,
+                selection: selection,
+                readOnly: resolvedTarget?.isEditable == false
+            )
+            if let resolvedTarget, resolvedTarget.isEditable, action != .ask {
+                self.target = resolvedTarget
+                self.observer = resolvedTarget.observeChanges { [weak self] in
+                    guard let self, let target = self.target else { return }
+                    self.validateTarget(target, against: InputTarget.capture(logFailures: true, trace: self.inputTrace))
+                }
+            } else if action == .dictate || action == .translate {
+                Diagnostics.record("input_target_unavailable", trace: self.inputTrace)
+            }
+            self.monitorFocus()
+
             await self.askForMicrophone()
             guard self.generation == token else { return }
             self.operation = nil
@@ -234,6 +337,7 @@ final class VoiceController: ObservableObject {
                 try self.recording.start()
                 let now = Date.now
                 self.recordingStarted = now
+                self.startMetering()
                 self.updateRecordingPresentation()
             } catch {
                 self.report(error)
@@ -259,6 +363,8 @@ final class VoiceController: ObservableObject {
         resetSession()
         clearRetry()
         presentation = .idle
+        inputTrace = nil
+        targetLossReason = nil
     }
 
     func retryResult() {
@@ -268,10 +374,12 @@ final class VoiceController: ObservableObject {
         } catch {
             if case .result(var result) = presentation {
                 result.detail = error.localizedDescription
+                result.diagnosticReason = "retry_shortcut_registration_failed"
                 presentation = .result(result)
             }
             return
         }
+        startInputTrace(retry.request.action, app: NSWorkspace.shared.frontmostApplication)
         clearRetry()
         request = retry.request
         sessionAudio = retry.audio
@@ -291,6 +399,7 @@ final class VoiceController: ObservableObject {
             let audio = try Data(contentsOf: file)
             dismiss()
             corrections.stop()
+            startInputTrace(request.action, app: NSWorkspace.shared.frontmostApplication)
             try hotKeys.register(.cancel, shortcut: .escape)
             historyID = entry.id
             sessionAudio = audio
@@ -304,12 +413,38 @@ final class VoiceController: ObservableObject {
     func confirmReplacement() {
         guard case .result(var result) = presentation, result.canReplace,
               let text = result.text else { return }
-        let replaced = target?.replace(with: text) == true
-        resetSession()
-        result.title = replaced ? "已替换选区" : "改写结果"
-        result.detail = replaced ? "已将改写写入原输入框。" : "原选区已变化或无法写入，可复制结果。"
+        let pendingTarget = target
         result.canReplace = false
+        result.diagnosticReason = "rewrite_replacement_started"
         presentation = .result(result)
+        let trace = result.diagnosticTrace
+        Task { [weak self] in
+            let replaced = await pendingTarget?.insert(text, trace: trace) == .inserted
+            guard let self else { return }
+            self.resetSession()
+            result.title = replaced ? "已替换选区" : "改写结果"
+            result.detail = replaced ? "已将改写写入原输入框。" : "原选区已变化或无法写入，可复制结果。"
+            result.canReplace = false
+            result.diagnosticReason = replaced ? "rewrite_replacement_succeeded" : "rewrite_replacement_failed"
+            self.presentation = .result(result)
+        }
+    }
+
+    private func startMetering() {
+        meterTask?.cancel()
+        meterTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.recordingStarted != nil else { return }
+                self.audioLevel = self.recording.normalizedPower()
+                try? await Task.sleep(for: .milliseconds(45))
+            }
+        }
+    }
+
+    private func stopMetering() {
+        meterTask?.cancel()
+        meterTask = nil
+        audioLevel = 0
     }
 
     private func monitorFocus() {
@@ -318,9 +453,11 @@ final class VoiceController: ObservableObject {
                 try? await Task.sleep(for: .milliseconds(300))
                 guard !Task.isCancelled, let self else { return }
                 if case .result = self.presentation, self.target == nil { return }
-                let focus = InputTarget.capture()
+                let focus = InputTarget.capture(logFailures: self.target?.isClipboardFallback == false,
+                                                trace: self.inputTrace)
                 if case .protected = focus {
-                    if self.activeAction != nil { self.showProtectedInput() } else { self.invalidateTarget() }
+                    self.invalidateTarget(reason: "protected_focus")
+                    if self.activeAction != nil { self.showProtectedInput() }
                     return
                 }
                 if !AXIsProcessTrusted(), self.activeAction != nil {
@@ -329,33 +466,55 @@ final class VoiceController: ObservableObject {
                     return
                 }
                 if let target = self.target {
-                    if case .safe(let current?) = focus, target.matches(current) { continue }
-                    self.invalidateTarget()
+                    if target.isClipboardFallback {
+                        // Quartz's count may update before Carbon delivers the stop shortcut.
+                        // Decide keyboard eligibility after recording, using the confirmed trigger.
+                        if let reason = target.frontmostWindowFailure(checkKeyboard: self.recordingStarted == nil) {
+                            self.invalidateTarget(reason: reason)
+                        }
+                    } else {
+                        self.validateTarget(target, against: focus)
+                    }
                 }
             }
         }
     }
 
-    private func invalidateTarget() {
-        if target != nil { Diagnostics.record("input_target_changed") }
+    private func validateTarget(_ target: InputTarget, against focus: InputTarget.Focus) {
+        if case .safe(let current?) = focus {
+            guard let reason = target.mismatch(with: current) else { return }
+            invalidateTarget(reason: reason)
+        } else {
+            invalidateTarget(reason: "focused_editor_unavailable")
+        }
+    }
+
+    private func invalidateTarget(reason: String? = nil) {
+        if let target, let reason {
+            targetLossReason = reason
+            Diagnostics.record("input_target_changed \(target.diagnosticApplication) reason=\(reason)", trace: inputTrace)
+        }
         target = nil
         observer?.stop()
         observer = nil
         if case .result(var result) = presentation, result.canReplace {
             result.canReplace = false
             result.detail = "原选区已变化，可复制结果。"
+            result.diagnosticReason = "rewrite_target_changed"
             presentation = .result(result)
             hotKeys.unregister(.cancel)
         }
     }
 
-    private func finishRecording() {
+    private func finishRecording(trigger: String) {
         guard let request else { return }
+        Diagnostics.record("input_recording_finished trigger=\(trigger)", trace: inputTrace)
         if case .protected = InputTarget.capture() {
             showProtectedInput()
             return
         }
         recordingStarted = nil
+        stopMetering()
         do {
             let audio = try recording.finish()
             sessionAudio = audio
@@ -444,7 +603,7 @@ final class VoiceController: ObservableObject {
                     if let failure = error as? VoiceError {
                         switch failure {
                         case .emptyResponse, .oversizedAudio:
-                            self.presentation = .result(result)
+                            self.presentResult(result, reason: "speech_recognition_failed")
                             return
                         default: break
                         }
@@ -470,9 +629,10 @@ final class VoiceController: ObservableObject {
                     self.clearRetry()
                     current.retryTitle = nil
                     current.detail = "重试已过期，可重新录音。"
+                    current.diagnosticReason = "retry_expired"
                     self.presentation = .result(current)
                 }
-                self.presentation = .result(result)
+                self.presentResult(result, reason: "processing_failed")
             }
         }
     }
@@ -495,32 +655,67 @@ final class VoiceController: ObservableObject {
             self.request = nil
             sessionAudio = nil
             activeAction = nil
-            presentation = .result(Result(title: "改写预览", detail: detail, text: text, canReplace: true))
+            presentResult(Result(title: "改写预览", detail: detail, text: text, canReplace: true), reason: "rewrite_preview")
             return
         }
 
         let canInsert = update == nil && (request.action == .dictate || request.action == .translate)
         let token = generation
-        var inserted = false
+        var insertion = InputTarget.InsertionResult.failed
+        var refillReason = targetLossReason ?? "target_unavailable"
         if canInsert, let target {
-            inserted = await target.insert(text)
+            insertion = await target.insert(text, trace: inputTrace)
             guard generation == token else { return }
-            if !inserted { Diagnostics.record("input_write_failed") }
-            if inserted, request.action == .dictate, settings.learnTerms {
+            switch insertion {
+            case .inserted: refillReason = "refill_succeeded"
+            case .dispatched: refillReason = "paste_dispatched_unverified"
+            case .failed:
+                refillReason = "refill_failed"
+                Diagnostics.record("input_write_failed \(target.diagnosticApplication)", trace: inputTrace)
+            }
+            if insertion == .inserted, request.action == .dictate, settings.learnTerms {
                 corrections.begin(target: target, inserted: text) { [weak self] word in self?.settings.learnTerm(word) }
             }
         }
         resetSession()
+        if insertion == .inserted {
+            Diagnostics.record("input_refill_outcome panel=hide reason=\(refillReason)", trace: inputTrace)
+            presentation = .idle
+            return
+        }
+        if insertion == .dispatched {
+            Diagnostics.record("input_refill_outcome panel=hide result=menu reason=\(refillReason)", trace: inputTrace)
+            let result = Result(title: "可复制结果", detail: "粘贴已发出，无法读取微信输入框确认。 · \(detail)", text: text)
+            presentResult(result, reason: refillReason, menuOnly: true)
+            return
+        }
+
         let status: String
-        if searchURL != nil { status = "语音搜索" }
-        else if update != nil, retained { status = "已更新历史结果" }
-        else if inserted { status = "已填入原输入框" }
-        else if request.readOnly { status = "选区结果" }
-        else if request.action == .ask { status = "回答" }
-        else { status = "可复制结果" }
-        presentation = .result(Result(title: status, detail: detail,
-                                      text: inserted && note == nil && audioWarning == nil ? nil : text,
-                                      searchURL: searchURL))
+        let reason: String
+        if searchURL != nil { (status, reason) = ("语音搜索", "voice_search") }
+        else if update != nil, retained { (status, reason) = ("已更新历史结果", "history_updated") }
+        else if request.readOnly { (status, reason) = ("选区结果", "read_only_selection") }
+        else if request.action == .ask { (status, reason) = ("回答", "voice_answer") }
+        else { (status, reason) = ("可复制结果", canInsert ? refillReason : "refill_not_requested") }
+        if canInsert {
+            Diagnostics.record("input_refill_outcome panel=show reason=\(reason)", trace: inputTrace)
+        }
+        presentResult(Result(title: status, detail: detail, text: text, searchURL: searchURL), reason: reason)
+    }
+
+    private func startInputTrace(_ action: VoiceAction, app: NSRunningApplication?) {
+        let trace = Diagnostics.InputTrace(action: action.rawValue, application: InputTarget.diagnosticApplication(app, prefix: "origin_"))
+        inputTrace = trace
+        targetLossReason = nil
+        Diagnostics.record("input_session_started", trace: trace)
+    }
+
+    private func presentResult(_ result: Result, reason: String, trace: Diagnostics.InputTrace? = nil,
+                               menuOnly: Bool = false) {
+        var result = result
+        result.diagnosticReason = reason
+        result.diagnosticTrace = trace ?? inputTrace
+        presentation = menuOnly ? .menuResult(result) : .result(result)
     }
 
     private func sound(_ name: String) {
@@ -531,14 +726,17 @@ final class VoiceController: ObservableObject {
         resetSession()
         if needsSetup { Diagnostics.record("permission_or_setup_required") }
         sound("Basso")
-        presentation = .result(Result(title: title, detail: detail ?? error.localizedDescription, needsSetup: needsSetup))
+        presentResult(Result(title: title, detail: detail ?? error.localizedDescription, needsSetup: needsSetup),
+                      reason: needsSetup ? "setup_required" : "voice_operation_failed")
     }
 
     private func showProtectedInput() {
+        let trace = inputTrace
         dismiss()
-        Diagnostics.record("protected_input_blocked")
+        Diagnostics.record("protected_input_blocked", trace: trace)
         sound("Basso")
-        presentation = .result(Result(title: "当前输入受保护", detail: "请在普通输入框使用语音输入。"))
+        presentResult(Result(title: "当前输入受保护", detail: "请在普通输入框使用语音输入。"),
+                      reason: "protected_input", trace: trace)
     }
 
     private func resetSession() {
@@ -546,6 +744,7 @@ final class VoiceController: ObservableObject {
         operation?.cancel()
         operation = nil
         recordingStarted = nil
+        stopMetering()
         recording.discard()
         invalidateTarget()
         focusMonitor?.cancel()
