@@ -43,8 +43,11 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
     @Published private(set) var connectionStatus: String?
     @Published private(set) var isCheckingConnection = false
     @Published private(set) var keyboardSessionExpiresAt: Date?
+    @Published private(set) var keepAliveExpiresAt: Date?
+    @Published private(set) var isKeepAliveArmed = false
     @Published private(set) var isStartingKeyboardSession = false
     @Published private(set) var keyboardSessionError: String?
+    @Published var isPresentingKeyboardBounce = false
     @Published private(set) var isReadingTranslation = false
     @Published private(set) var translationPlaybackError: String?
     @Published private var isPreparingRecording = false
@@ -59,12 +62,16 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
         return synthesizer
     }()
     private var translationUtterance: AVSpeechUtterance?
-    private var keyboardSession: InPlaceVoice.Session?
+    private var keyboardCapture: InPlaceVoice.Launch?
+    private var keyboardSessionID: UUID?
+    private var keyboardSessionArmedAt = Date.distantPast
     private var keyboardSessionTask: Task<Void, Never>?
-    private var keyboardRequest: InPlaceVoice.Command?
+    private var keyboardProcessing: (request: InPlaceVoice.Launch, task: UIBackgroundTaskIdentifier)?
     private var keyboardRecordingStarted: Date?
+    private var keyboardReadyPublished = false
     private var lastKeyboardCommandID: UUID?
-    private var lastKeyboardEngineRecovery = Date.distantPast
+    private var lastSessionHeartbeat = Date.distantPast
+    private var commandNotifyToken: InPlaceNotify.Token?
     private var meterTask: Task<Void, Never>?
     private var operation: Task<Void, Never>?
     private var lastRequest: VoiceRequest?
@@ -76,9 +83,8 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
         super.init()
         Diagnostics.setLogDirectory(settings.store.sharedLogDirectory)
         IOSRecording.removeAbandonedAudio()
-        settings.store.clearInPlaceSession()
         backgroundRecording.onInterruption = { [weak self] in
-            self?.endKeyboardSession(message: "麦克风已被系统中断，请重新开启键盘听写。")
+            self?.shutdownKeyboardSession(message: "麦克风已被系统中断，请重新开始听写。")
         }
         recording.onEnd = { [weak self] finished in
             guard let self else { return }
@@ -86,6 +92,11 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
                 self.stopAndProcess()
             } else {
                 self.cancelRecording(message: VoiceError.recording.localizedDescription)
+            }
+        }
+        commandNotifyToken = InPlaceNotify.Token(name: InPlaceNotify.command) { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.pollKeyboardSessionNow()
             }
         }
     }
@@ -104,6 +115,15 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
 
     var canToggleRecording: Bool {
         !isBusy && !isStartingKeyboardSession && !isPreparingRecording
+    }
+
+    func prepareKeyboardHandoff() {
+        keyboardSessionError = nil
+        isPresentingKeyboardBounce = true
+    }
+
+    func dismissKeyboardBounce() {
+        isPresentingKeyboardBounce = false
     }
 
     func handleLaunchURL(_ url: URL) {
@@ -162,7 +182,7 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
             return
         }
 
-        if keyboardSession != nil { endKeyboardSession() }
+        if keyboardCapture != nil || isKeepAliveArmed { shutdownKeyboardSession() }
         do {
             try recording.start()
             haptic(.medium)
@@ -179,164 +199,370 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
         }
     }
 
-    func startKeyboardSession() async {
-        guard keyboardSession == nil, !isStartingKeyboardSession, !isPreparingRecording, !isRecording, !isBusy else { return }
+    func startKeyboardSession(id: UUID) async {
+        guard let launch = settings.store.inPlaceLaunch(), launch.id == id, launch.isFresh(),
+              launch.action == .dictate || launch.action == .translate,
+              !settings.store.inPlaceShutdownRequested(since: launch.createdAt),
+              settings.store.inPlaceResponse()?.requestID != id,
+              keyboardCapture?.id != id else {
+            if keyboardCapture == nil && !isStartingKeyboardSession {
+                isPresentingKeyboardBounce = false
+            }
+            return
+        }
+
+        if keyboardCapture != nil, keyboardRecordingStarted == nil {
+            clearActiveKeyboardRequest()
+        }
+        guard keyboardCapture == nil, !isStartingKeyboardSession, !isPreparingRecording, !isRecording, !isBusy else {
+            publishKeyboardResponse(.failed, for: launch, message: "声落正在处理，请稍后再试。")
+            isPresentingKeyboardBounce = false
+            return
+        }
         isStartingKeyboardSession = true
         keyboardSessionError = nil
+        isPresentingKeyboardBounce = true
         defer { isStartingKeyboardSession = false }
         stopTranslationPlayback()
+
         do {
             _ = try makeClient()
-            guard await IOSRecording.requestPermission() else { throw VoiceError.microphone }
-            guard UIApplication.shared.applicationState == .active else {
-                keyboardSessionError = "请在声落处于前台时开启键盘听写。"
+            if !IOSRecording.permissionGranted {
+                guard await IOSRecording.requestPermission() else { throw VoiceError.microphone }
+            }
+            guard UIApplication.shared.applicationState != .background else {
+                failKeyboardLaunch(launch, message: "请让声落打开后再切回输入框。")
                 return
             }
-            try backgroundRecording.arm()
-            let session = InPlaceVoice.Session(id: UUID(), expiresAt: Date.now.addingTimeInterval(InPlaceVoice.sessionDuration))
-            try settings.store.setInPlaceSession(session)
-            keyboardSession = session
-            keyboardSessionExpiresAt = session.expiresAt
-            lastKeyboardCommandID = nil
-            lastKeyboardEngineRecovery = .distantPast
-            keyboardSessionTask = Task { [weak self] in
-                while !Task.isCancelled {
-                    guard let self else { return }
-                    if !self.updateKeyboardSession(session) { return }
-                    try? await Task.sleep(for: .milliseconds(180))
-                }
+            guard settings.store.inPlaceLaunch()?.id == id, launch.isFresh(),
+                  !settings.store.inPlaceShutdownRequested(since: launch.createdAt) else {
+                failKeyboardLaunch(launch, message: "听写请求已过期，请返回键盘重试。")
+                return
             }
+            if !backgroundRecording.isRunning {
+                try backgroundRecording.arm()
+            }
+            let keepAliveDuration = settings.store.voiceKeepAliveDuration()
+            let sessionID = keyboardSessionID ?? UUID()
+            keyboardSessionID = sessionID
+            keyboardSessionArmedAt = launch.createdAt
+            isKeepAliveArmed = true
+            keyboardCapture = launch
+            keyboardReadyPublished = false
+            keyboardRecordingStarted = nil
+            keyboardSessionExpiresAt = .now.addingTimeInterval(InPlaceVoice.returnTimeout)
+            let keepAliveInterval = max(InPlaceVoice.returnTimeout + 5, keepAliveDuration.interval)
+            keepAliveExpiresAt = .now.addingTimeInterval(keepAliveInterval)
+            publishSessionStatus(armed: true, force: true)
+            Diagnostics.record("app_kb_armed id=\(id.uuidString.prefix(8)) keepAlive=\(keepAliveDuration.rawValue) state=\(UIApplication.shared.applicationState.rawValue)")
+            ensureKeyboardSessionMonitor()
+            await returnToSourceApp(for: launch)
         } catch {
-            backgroundRecording.stop()
-            keyboardSessionError = error.localizedDescription
+            shutdownKeyboardSession()
+            Diagnostics.record("app_kb_arm_failed id=\(id.uuidString.prefix(8))")
+            failKeyboardLaunch(launch, message: error.localizedDescription)
         }
+    }
+
+    private func returnToSourceApp(for launch: InPlaceVoice.Launch) async {
+        guard let url = launch.returnApp?.url else { return }
+
+        // The microphone can start while the app's foreground transition is still underway.
+        let clock = ContinuousClock()
+        let deadline = clock.now + .milliseconds(600)
+        while UIApplication.shared.applicationState == .inactive, clock.now < deadline {
+            do {
+                try await Task.sleep(for: .milliseconds(20))
+            } catch {
+                return
+            }
+        }
+
+        guard !Task.isCancelled, UIApplication.shared.applicationState == .active,
+              !keyboardReadyPublished, keyboardCapture?.id == launch.id,
+              settings.store.inPlaceLaunch()?.id == launch.id,
+              !settings.store.inPlaceShutdownRequested(since: launch.createdAt),
+              let expiresAt = keyboardSessionExpiresAt, Date.now < expiresAt,
+              backgroundRecording.isRunning else { return }
+
+        let opened = await UIApplication.shared.open(url)
+        Diagnostics.record("app_kb_auto_return id=\(launch.id.uuidString.prefix(8)) opened=\(opened)")
+    }
+
+    func handleAppDidEnterBackground() {
+        guard isKeepAliveArmed else { return }
+        guard IOSRecording.permissionGranted, backgroundRecording.isRunning else {
+            Diagnostics.record("app_kb_bg_not_running")
+            shutdownKeyboardSession(message: "麦克风已停止，请重新开始听写。")
+            return
+        }
+        publishSessionStatus(armed: true, force: true)
+        if let launch = keyboardCapture, !keyboardReadyPublished,
+           let deadline = keyboardSessionExpiresAt, Date.now < deadline {
+            publishKeyboardResponse(.ready, for: launch)
+            keyboardReadyPublished = true
+            Diagnostics.record("app_kb_ready id=\(launch.id.uuidString.prefix(8)) via=didEnterBackground")
+        }
+    }
+
+    private func ensureKeyboardSessionMonitor() {
+        guard keyboardSessionTask == nil else { return }
+        keyboardSessionTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.updateKeyboardSession() else { return }
+                let delayMs: UInt64 = self.keyboardCapture != nil ? 60 : 500
+                try? await Task.sleep(for: .milliseconds(delayMs))
+            }
+        }
+    }
+
+    private func pollKeyboardSessionNow() {
+        guard isKeepAliveArmed || keyboardCapture != nil else { return }
+        _ = updateKeyboardSession()
+    }
+
+    private func failKeyboardLaunch(_ launch: InPlaceVoice.Launch, message: String) {
+        keyboardSessionError = message
+        publishKeyboardResponse(.failed, for: launch, message: message)
     }
 
     func endKeyboardSession(message: String? = nil) {
-        guard keyboardSession != nil else { return }
+        shutdownKeyboardSession(message: message)
+    }
+
+    func shutdownKeyboardSession(message: String? = nil) {
+        let activeLaunch = keyboardCapture
         keyboardSessionTask?.cancel()
         keyboardSessionTask = nil
-        if let request = keyboardRequest {
-            if keyboardRecordingStarted == nil {
-                operation?.cancel()
-                operation = nil
-                phase = .idle
-            }
-            publishKeyboardResponse(.failed, for: request, message: message ?? "键盘听写会话已结束。")
-        }
-        keyboardRequest = nil
+        keyboardCapture = nil
+        keyboardSessionID = nil
         keyboardRecordingStarted = nil
-        keyboardSession = nil
+        keyboardReadyPublished = false
         keyboardSessionExpiresAt = nil
-        keyboardSessionError = message
-        settings.store.clearInPlaceSession()
+        keepAliveExpiresAt = nil
+        isKeepAliveArmed = false
+        isPresentingKeyboardBounce = false
         backgroundRecording.stop()
+        settings.store.clearInPlaceSession()
+        if let message {
+            keyboardSessionError = message
+        }
+        if let activeLaunch {
+            publishKeyboardResponse(.failed, for: activeLaunch, message: message ?? "听写已取消。")
+        }
     }
 
-    private func updateKeyboardSession(_ session: InPlaceVoice.Session) -> Bool {
-        guard keyboardSession?.id == session.id else { return false }
+    private func clearActiveKeyboardRequest() {
+        keyboardCapture = nil
+        keyboardRecordingStarted = nil
+        keyboardReadyPublished = false
+        keyboardSessionExpiresAt = nil
+    }
+
+    private func extendKeepAlive(duration: VoiceKeepAliveDuration) {
+        guard duration != .off, backgroundRecording.isRunning else {
+            shutdownKeyboardSession()
+            return
+        }
+        keepAliveExpiresAt = .now.addingTimeInterval(duration.interval)
+        isKeepAliveArmed = true
+        publishSessionStatus(armed: true, force: true)
+        ensureKeyboardSessionMonitor()
+    }
+
+    private func publishSessionStatus(armed: Bool, force: Bool = false) {
+        guard let sessionID = keyboardSessionID, let expiresAt = keepAliveExpiresAt else { return }
         let now = Date.now
-        guard session.expiresAt > now else {
-            endKeyboardSession(message: "5 分钟会话已结束。")
-            return false
-        }
-        guard IOSRecording.permissionGranted else {
-            endKeyboardSession(message: "麦克风权限已关闭，请重新授权。")
-            return false
-        }
-        if !backgroundRecording.isRunning {
-            guard restoreKeyboardEngine(at: now) else { return false }
-        }
-        if let command = settings.store.inPlaceCommand(), command.sessionID == session.id,
-           command.id != lastKeyboardCommandID, command.createdAt <= now,
-           now.timeIntervalSince(command.createdAt) <= InPlaceVoice.commandLifetime {
-            lastKeyboardCommandID = command.id
-            handleKeyboardCommand(command)
-        }
-        if let started = keyboardRecordingStarted, now.timeIntervalSince(started) >= IOSRecording.maxDuration {
-            finishKeyboardRecording()
-        }
-        return keyboardSession != nil
+        guard force || now.timeIntervalSince(lastSessionHeartbeat) >= 2.0 else { return }
+        lastSessionHeartbeat = now
+        let status = InPlaceVoice.SessionStatus(sessionID: sessionID, armed: armed, expiresAt: expiresAt,
+                                                updatedAt: now, armedAt: keyboardSessionArmedAt)
+        try? settings.store.setInPlaceSession(status)
     }
 
-    private func restoreKeyboardEngine(at now: Date) -> Bool {
-        guard now.timeIntervalSince(lastKeyboardEngineRecovery) > 2 else {
-            endKeyboardSession(message: "后台录音反复中断，请重新开启键盘听写。")
+    private func updateKeyboardSession() -> Bool {
+        guard isKeepAliveArmed || keyboardCapture != nil else { return false }
+        let now = Date.now
+        guard IOSRecording.permissionGranted, backgroundRecording.isRunning else {
+            Diagnostics.record("app_kb_stopped perm=\(IOSRecording.permissionGranted) running=\(backgroundRecording.isRunning)")
+            shutdownKeyboardSession(message: "麦克风已停止，请重新开始听写。")
             return false
         }
-        lastKeyboardEngineRecovery = now
-        if let request = keyboardRequest, keyboardRecordingStarted != nil {
-            keyboardRequest = nil
-            keyboardRecordingStarted = nil
-            publishKeyboardResponse(.failed, for: request, message: "麦克风线路发生变化，请重新录音。")
+
+        let shouldShutdown = settings.store.inPlaceShutdownRequested(since: keyboardSessionArmedAt)
+        // A Stop sent before switching keyboards must still hand off the finished audio.
+        if let command = settings.store.inPlaceCommand(),
+           command.id != lastKeyboardCommandID,
+           command.isFresh(at: now),
+           !shouldShutdown || command.kind == .stop {
+            if command.kind == .shutdown, command.createdAt >= keyboardSessionArmedAt {
+                lastKeyboardCommandID = command.id
+                Diagnostics.record("app_kb_shutdown")
+                shutdownKeyboardSession()
+                return false
+            }
+            if let launch = keyboardCapture, command.requestID == launch.id {
+                lastKeyboardCommandID = command.id
+                Diagnostics.record("app_kb_cmd id=\(launch.id.uuidString.prefix(8)) kind=\(command.kind.rawValue)")
+                handleKeyboardCommand(command, launch: launch, at: now)
+            } else if keyboardCapture == nil, keyboardProcessing == nil, command.kind == .start,
+                      let launch = settings.store.inPlaceLaunch(),
+                      launch.id == command.requestID, launch.isFresh(at: now),
+                      launch.action == .dictate || launch.action == .translate,
+                      settings.store.inPlaceResponse()?.requestID != launch.id {
+                // Warm-start: zero-switch dictation directly on the already-armed background engine!
+                lastKeyboardCommandID = command.id
+                Diagnostics.record("app_kb_warm_start id=\(launch.id.uuidString.prefix(8)) action=\(launch.action.rawValue)")
+                startWarmKeyboardRecording(launch, at: now)
+            }
         }
+
+        if shouldShutdown {
+            Diagnostics.record("app_kb_shutdown")
+            shutdownKeyboardSession()
+            return false
+        }
+
+        guard isKeepAliveArmed || keyboardCapture != nil else { return false }
+
+        if let launch = keyboardCapture {
+            if !keyboardReadyPublished, UIApplication.shared.applicationState == .background,
+               let deadline = keyboardSessionExpiresAt, now < deadline {
+                publishKeyboardResponse(.ready, for: launch)
+                keyboardReadyPublished = true
+                Diagnostics.record("app_kb_ready id=\(launch.id.uuidString.prefix(8)) via=poll")
+            }
+            if let started = keyboardRecordingStarted {
+                if now.timeIntervalSince(started) >= IOSRecording.maxDuration {
+                    finishKeyboardRecording(launch)
+                }
+            } else if let deadline = keyboardSessionExpiresAt, deadline <= now {
+                Diagnostics.record("app_kb_timeout id=\(launch.id.uuidString.prefix(8)) ready=\(keyboardReadyPublished)")
+                if settings.voiceKeepAliveDuration != .off {
+                    publishKeyboardResponse(.failed, for: launch, message: "未及时回到原输入框。")
+                    clearActiveKeyboardRequest()
+                    extendKeepAlive(duration: settings.voiceKeepAliveDuration)
+                } else {
+                    shutdownKeyboardSession(message: "未及时回到原输入框，麦克风已关闭。")
+                }
+            }
+        } else if keyboardProcessing == nil {
+            if let keepAliveDeadline = keepAliveExpiresAt, now >= keepAliveDeadline {
+                Diagnostics.record("app_kb_keepalive_expired")
+                shutdownKeyboardSession()
+                return false
+            }
+        }
+
+        if isKeepAliveArmed {
+            publishSessionStatus(armed: true)
+        }
+        return isKeepAliveArmed || keyboardCapture != nil
+    }
+
+    private func startWarmKeyboardRecording(_ launch: InPlaceVoice.Launch, at now: Date) {
         do {
-            try backgroundRecording.rebuildEngine()
-            Diagnostics.record("in_place_voice_engine_rebuilt")
-            return true
+            try backgroundRecording.begin()
+            keyboardCapture = launch
+            keyboardReadyPublished = true
+            keyboardRecordingStarted = now
+            lastTranscript = nil
+            keyboardSessionExpiresAt = now.addingTimeInterval(IOSRecording.maxDuration)
+            if settings.voiceKeepAliveDuration != .off {
+                keepAliveExpiresAt = now.addingTimeInterval(max(IOSRecording.maxDuration, settings.voiceKeepAliveDuration.interval))
+                publishSessionStatus(armed: true, force: true)
+            }
+            publishKeyboardResponse(.recording, for: launch)
         } catch {
-            let failure = error as NSError
-            Diagnostics.record("in_place_voice_engine_rebuild_failed domain=\(failure.domain) code=\(failure.code)")
-            endKeyboardSession(message: "后台录音已停止，请重新开启键盘听写。")
-            return false
+            Diagnostics.record("app_kb_warm_start_failed id=\(launch.id.uuidString.prefix(8))")
+            publishKeyboardResponse(.failed, for: launch, message: error.localizedDescription)
+            shutdownKeyboardSession()
         }
     }
 
-    private func handleKeyboardCommand(_ command: InPlaceVoice.Command) {
+    private func handleKeyboardCommand(_ command: InPlaceVoice.Command, launch: InPlaceVoice.Launch, at now: Date) {
         switch command.kind {
         case .start:
-            guard keyboardRequest == nil, !isBusy, command.action == .dictate || command.action == .translate else {
-                publishKeyboardResponse(.failed, for: command, message: "声落正在处理，请稍后再试。")
-                return
-            }
+            guard keyboardReadyPublished, keyboardRecordingStarted == nil,
+                  let deadline = keyboardSessionExpiresAt, now < deadline else { return }
             do {
-                stopTranslationPlayback()
                 try backgroundRecording.begin()
                 lastTranscript = nil
-                keyboardRequest = command
-                keyboardRecordingStarted = .now
-                publishKeyboardResponse(.recording, for: command)
+                keyboardRecordingStarted = now
+                keyboardSessionExpiresAt = now.addingTimeInterval(IOSRecording.maxDuration)
+                if settings.voiceKeepAliveDuration != .off {
+                    keepAliveExpiresAt = now.addingTimeInterval(max(IOSRecording.maxDuration, settings.voiceKeepAliveDuration.interval))
+                    publishSessionStatus(armed: true, force: true)
+                }
+                publishKeyboardResponse(.recording, for: launch)
             } catch {
-                publishKeyboardResponse(.failed, for: command, message: error.localizedDescription)
+                shutdownKeyboardSession(message: error.localizedDescription)
             }
         case .stop:
-            if keyboardRequest?.requestID == command.requestID { finishKeyboardRecording(at: command.hostTime) }
+            guard keyboardRecordingStarted != nil else { return }
+            finishKeyboardRecording(launch, at: command.hostTime)
         case .cancel:
-            guard let request = keyboardRequest, request.requestID == command.requestID,
-                  keyboardRecordingStarted != nil else { return }
-            backgroundRecording.discard()
-            keyboardRequest = nil
-            keyboardRecordingStarted = nil
-            publishKeyboardResponse(.failed, for: request, message: "录音已取消。")
-        case .endSession:
-            endKeyboardSession()
+            backgroundRecording.discardPending()
+            publishKeyboardResponse(.failed, for: launch, message: "听写已取消。")
+            if settings.voiceKeepAliveDuration != .off, backgroundRecording.isRunning {
+                clearActiveKeyboardRequest()
+                extendKeepAlive(duration: settings.voiceKeepAliveDuration)
+            } else {
+                shutdownKeyboardSession()
+            }
+        case .shutdown:
+            shutdownKeyboardSession()
         }
     }
 
-    private func finishKeyboardRecording(at hostTime: UInt64 = mach_absolute_time()) {
-        guard let command = keyboardRequest, keyboardRecordingStarted != nil else { return }
-        keyboardRecordingStarted = nil
+    private func finishKeyboardRecording(_ launch: InPlaceVoice.Launch, at hostTime: UInt64 = mach_absolute_time()) {
         do {
             let audio = try backgroundRecording.finish(at: hostTime)
+            let task = UIApplication.shared.beginBackgroundTask(withName: "Finish keyboard dictation") { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.keyboardProcessing?.request.id == launch.id else { return }
+                    self.cancelRecording(message: "后台转写超时，请在声落中重试。")
+                }
+            }
+            keyboardProcessing = (launch, task)
+            settings.reloadFromStore()
+            if settings.voiceKeepAliveDuration != .off, backgroundRecording.isRunning {
+                clearActiveKeyboardRequest()
+                extendKeepAlive(duration: settings.voiceKeepAliveDuration)
+            } else {
+                shutdownKeyboardSession()
+            }
             let request = VoiceRequest(
-                action: command.action, smart: false, language: command.language,
+                action: launch.action, smart: false, language: launch.language,
                 languageHint: settings.sourceLanguage, style: settings.textStyle(), selection: nil, readOnly: false
             )
             lastRequest = request
             lastAudio = audio
             phase = .transcribing(action: request.action)
-            publishKeyboardResponse(.processing, for: command)
-            runPipeline(audio: audio, request: request, existingTranscript: nil, keyboardCommand: command)
+            publishKeyboardResponse(.processing, for: launch)
+            runPipeline(audio: audio, request: request, existingTranscript: nil, keyboardLaunch: launch)
         } catch {
-            keyboardRequest = nil
-            publishKeyboardResponse(.failed, for: command, message: error.localizedDescription)
+            publishKeyboardResponse(.failed, for: launch, message: error.localizedDescription)
+            if settings.voiceKeepAliveDuration != .off, backgroundRecording.isRunning {
+                clearActiveKeyboardRequest()
+                extendKeepAlive(duration: settings.voiceKeepAliveDuration)
+            } else {
+                shutdownKeyboardSession(message: error.localizedDescription)
+            }
         }
     }
 
-    private func publishKeyboardResponse(_ state: InPlaceVoice.Response.State, for command: InPlaceVoice.Command,
+    private func endKeyboardProcessing(id: UUID) {
+        guard let processing = keyboardProcessing, processing.request.id == id else { return }
+        keyboardProcessing = nil
+        if processing.task != .invalid {
+            UIApplication.shared.endBackgroundTask(processing.task)
+        }
+    }
+
+    private func publishKeyboardResponse(_ state: InPlaceVoice.Response.State, for launch: InPlaceVoice.Launch,
                                          message: String? = nil) {
-        let response = InPlaceVoice.Response(sessionID: command.sessionID, requestID: command.requestID,
-                                             state: state, message: message, updatedAt: .now)
+        let response = InPlaceVoice.Response(requestID: launch.id, state: state, message: message, updatedAt: .now)
         do {
             try settings.store.setInPlaceResponse(response)
         } catch {
@@ -349,6 +575,10 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
         operation?.cancel()
         operation = nil
         recording.discard()
+        if let processing = keyboardProcessing {
+            publishKeyboardResponse(.failed, for: processing.request, message: message ?? "听写已取消。")
+            endKeyboardProcessing(id: processing.request.id)
+        }
         audioLevel = 0
         if let message {
             phase = .error(ErrorItem(message: message, rawTranscript: nil, canRetry: false))
@@ -470,10 +700,13 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
     }
 
     private func runPipeline(audio: Data?, request: VoiceRequest, existingTranscript: String?,
-                             keyboardCommand: InPlaceVoice.Command? = nil) {
+                             keyboardLaunch: InPlaceVoice.Launch? = nil) {
         operation?.cancel()
         operation = Task { [weak self] in
             guard let self else { return }
+            defer {
+                if let keyboardLaunch { endKeyboardProcessing(id: keyboardLaunch.id) }
+            }
             do {
                 let client = try makeClient()
                 let transcript: String
@@ -530,11 +763,10 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
                 try Task.checkCancellation()
                 settings.record(output, request: request, audio: audio)
                 let savedForKeyboard = request.action.allowsAutomaticKeyboardInsertion &&
-                    (keyboardCommand != nil || launchedFromKeyboard || settings.autoInsertFromKeyboard)
-                if let keyboardCommand {
-                    guard keyboardRequest?.requestID == keyboardCommand.requestID else { return }
-                    publishKeyboardResponse(.completed, for: keyboardCommand, message: output)
-                    keyboardRequest = nil
+                    (keyboardLaunch != nil || launchedFromKeyboard || settings.autoInsertFromKeyboard)
+                if let keyboardLaunch {
+                    guard keyboardProcessing?.request.id == keyboardLaunch.id else { return }
+                    publishKeyboardResponse(.completed, for: keyboardLaunch, message: output)
                     detail += " · 已发到键盘"
                 } else if savedForKeyboard {
                     stageForKeyboard(output, action: request.action)
@@ -551,12 +783,11 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
                     speechLanguage: request.translationSpeechLanguage
                 ))
             } catch is CancellationError {
-                if keyboardCommand == nil { phase = .idle }
+                if keyboardLaunch == nil { phase = .idle }
             } catch {
-                if let keyboardCommand {
-                    guard keyboardRequest?.requestID == keyboardCommand.requestID else { return }
-                    publishKeyboardResponse(.failed, for: keyboardCommand, message: error.localizedDescription)
-                    keyboardRequest = nil
+                if let keyboardLaunch {
+                    guard keyboardProcessing?.request.id == keyboardLaunch.id else { return }
+                    publishKeyboardResponse(.failed, for: keyboardLaunch, message: error.localizedDescription)
                 }
                 haptic(.error)
                 phase = .error(ErrorItem(

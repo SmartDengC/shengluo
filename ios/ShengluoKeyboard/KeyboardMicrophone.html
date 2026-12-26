@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>声落键盘麦克风</title>
+<script>
+"use strict";
+
+const sampleRate = 16000;
+let capture = null;
+
+function release(session) {
+    if (capture !== session) return;
+    capture = null;
+    clearInterval(session.watchdog);
+    if (session.processor) {
+        session.processor.onaudioprocess = null;
+        session.processor.disconnect();
+    }
+    session.stream?.getTracks().forEach(track => track.stop());
+    session.context?.close().catch(() => {});
+    if (session.previousAudioType !== undefined) {
+        try { navigator.audioSession.type = session.previousAudioType; } catch {}
+    }
+}
+
+function interrupt(session) {
+    if (session && capture === session) {
+        release(session);
+        window.webkit.messageHandlers.microphoneInterrupted.postMessage("interrupted");
+    }
+}
+
+async function startCapture(maximumSeconds) {
+    if (capture || !navigator.mediaDevices || !window.AudioContext) return "unavailable";
+
+    const session = {
+        samples: new Int16Array(sampleRate * maximumSeconds),
+        count: 0,
+        heartbeat: performance.now(),
+        previousAudioType: navigator.audioSession?.type
+    };
+    capture = session;
+
+    try {
+        if (navigator.audioSession) {
+            try { navigator.audioSession.type = "play-and-record"; } catch {}
+        }
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 }, video: false });
+        if (capture !== session) {
+            stream.getTracks().forEach(track => track.stop());
+            return "interrupted";
+        }
+        session.stream = stream;
+        const track = stream.getAudioTracks()[0];
+        if (!track || track.readyState !== "live") throw new Error("Microphone track is unavailable");
+        track.addEventListener("ended", () => interrupt(session), { once: true });
+
+        const context = new AudioContext();
+        session.context = context;
+        const source = context.createMediaStreamSource(stream);
+        const processor = context.createScriptProcessor(4096, 1, 1);
+        session.processor = processor;
+        const mute = context.createGain();
+        mute.gain.value = 0;
+        source.connect(processor);
+        processor.connect(mute);
+        mute.connect(context.destination);
+        processor.onaudioprocess = makeAudioHandler(session, context.sampleRate);
+
+        session.heartbeat = performance.now();
+        session.watchdog = setInterval(() => {
+            if (performance.now() - session.heartbeat > 3000) interrupt(session);
+        }, 500);
+        await context.resume();
+        return capture === session ? "started" : "interrupted";
+    } catch (error) {
+        release(session);
+        return error.name === "NotAllowedError" ? "permission" : "unavailable";
+    }
+}
+
+function makeAudioHandler(session, inputRate) {
+    let phase = 0;
+    let total = 0;
+    let count = 0;
+
+    return event => {
+        if (capture !== session || session.count >= session.samples.length) return;
+        const input = event.inputBuffer.getChannelData(0);
+        for (const value of input) {
+            total += value;
+            count += 1;
+            phase += sampleRate;
+            if (phase < inputRate) continue;
+
+            phase %= inputRate;
+            const sample = Math.max(-1, Math.min(1, total / count));
+            session.samples[session.count++] = Math.round(sample * (sample < 0 ? 32768 : 32767));
+            total = 0;
+            count = 0;
+            if (session.count === session.samples.length) break;
+        }
+    };
+}
+
+function pulseCapture() {
+    if (capture) capture.heartbeat = performance.now();
+}
+
+function finishCapture() {
+    const session = capture;
+    if (!session) return "";
+    release(session);
+    return session.count > 0 ? encodeWAV(session.samples, session.count) : "";
+}
+
+function encodeWAV(samples, count) {
+    const bytes = new Uint8Array(44 + count * 2);
+    const view = new DataView(bytes.buffer);
+    const writeTag = (offset, value) => bytes.set(new TextEncoder().encode(value), offset);
+    writeTag(0, "RIFF");
+    view.setUint32(4, bytes.length - 8, true);
+    writeTag(8, "WAVEfmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeTag(36, "data");
+    view.setUint32(40, count * 2, true);
+    for (let index = 0; index < count; index++) {
+        view.setInt16(44 + index * 2, samples[index], true);
+    }
+
+    let binary = "";
+    for (let offset = 0; offset < bytes.length; offset += 8192) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+    }
+    return btoa(binary);
+}
+
+addEventListener("pagehide", () => interrupt(capture));
+</script>
+</html>

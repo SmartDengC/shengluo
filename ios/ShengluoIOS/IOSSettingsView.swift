@@ -50,6 +50,30 @@ struct IOSSettingsView: View {
                     }
                 }
 
+                Section {
+                    Toggle("键盘内直接听写（试用）", isOn: $settings.directKeyboardCaptureEnabled)
+
+                    if !settings.directKeyboardCaptureEnabled {
+                        Picker("后台语音保活时长", selection: $settings.voiceKeepAliveDuration) {
+                            ForEach(VoiceKeepAliveDuration.allCases) { item in
+                                Text(item.title).tag(item)
+                            }
+                        }
+                    }
+
+                    if controller.isKeepAliveArmed {
+                        Button("立即关闭当前后台保活", role: .destructive) {
+                            controller.shutdownKeyboardSession()
+                        }
+                    }
+                } header: {
+                    Text("键盘听写")
+                } footer: {
+                    Text(settings.directKeyboardCaptureEnabled
+                         ? "在当前 App 内开始和停止听写，单次最长 60 秒。切换输入法或收起键盘时会关闭麦克风。"
+                         : "开启保活后，可以在声落键盘连续听写。切换输入法或收起声落键盘时会关闭后台麦克风。")
+                }
+
                 Section("识别与偏好") {
                     Toggle("在语音首页显示智能整理入口", isOn: $settings.smartDictation)
                     Toggle("触感反馈", isOn: $settings.hapticsEnabled)

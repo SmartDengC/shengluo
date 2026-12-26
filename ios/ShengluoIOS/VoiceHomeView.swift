@@ -7,12 +7,9 @@ struct VoiceHomeView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private let showKeyboardReturnHint: Bool
-
-    init(controller: IOSVoiceController, showKeyboardReturnHint: Bool) {
+    init(controller: IOSVoiceController) {
         self.controller = controller
         self.settings = controller.settings
-        self.showKeyboardReturnHint = showKeyboardReturnHint
     }
 
     var body: some View {
@@ -72,31 +69,33 @@ struct VoiceHomeView: View {
                 Label("键盘听写", systemImage: "keyboard")
                     .font(.headline)
                 Spacer()
-                if let expires = controller.keyboardSessionExpiresAt {
+                if let expires = controller.keyboardSessionExpiresAt ?? controller.keepAliveExpiresAt {
                     Text(expires, style: .timer)
                         .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(controller.isKeepAliveArmed ? .green : .secondary)
                 }
             }
 
             if controller.keyboardSessionExpiresAt != nil {
-                Text(showKeyboardReturnHint
-                     ? "会话已开启。用 App 切换器回到刚才的 App，再点声落键盘的麦克风。"
-                     : "会话已开启。切到要输入的 App，在声落键盘里开始、停止和回填。")
+                Text(controller.keyboardSessionError ?? "麦克风已就绪。用左上角的系统返回入口或 App 切换器回到原输入框。看到「请说话」后开口。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                Button("关闭会话") { controller.endKeyboardSession() }
+                Button("取消听写", role: .cancel) { controller.shutdownKeyboardSession() }
+                    .buttonStyle(.bordered)
+            } else if controller.isKeepAliveArmed {
+                Text("后台语音保活中：在任意 App 的声落键盘点麦克风可直接说话，无需切回声落。闲置不录音频，到期自动关闭。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button("立即关闭保活", role: .cancel) { controller.shutdownKeyboardSession() }
                     .buttonStyle(.bordered)
             } else {
-                Text("开启后，声落会在后台使用麦克风 5 分钟。待命时的音频会丢弃，只转写你通过键盘开始和停止的片段。")
+                Text(controller.isStartingKeyboardSession
+                     ? "正在准备麦克风…"
+                     : "在声落键盘点麦克风开始听写。当前保活策略：\(settings.voiceKeepAliveDuration.shortTitle)。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                Button(controller.isStartingKeyboardSession ? "正在开启…" : "开启 5 分钟会话") {
-                    Task { await controller.startKeyboardSession() }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(controller.isRecording || !controller.canToggleRecording)
             }
-            if let message = controller.keyboardSessionError {
+            if controller.keyboardSessionExpiresAt == nil, !controller.isKeepAliveArmed, let message = controller.keyboardSessionError {
                 Text(message)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -207,8 +206,8 @@ struct VoiceHomeView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
 
-            if controller.keyboardSessionExpiresAt != nil, controller.canToggleRecording {
-                Text("在声落内开始录音会结束后台键盘听写。")
+            if (controller.keyboardSessionExpiresAt != nil || controller.isKeepAliveArmed), controller.canToggleRecording {
+                Text("在声落内开始录音会结束后台键盘语音。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

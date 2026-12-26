@@ -3,7 +3,7 @@ import Foundation
 
 @MainActor
 final class IOSRecording: NSObject, AVAudioRecorderDelegate {
-    static let maxDuration = 180.0
+    static let maxDuration = InPlaceVoice.recordingLimit
     private static let prefix = "com.shengluo.ios.recording-"
     private var recorder: AVAudioRecorder?
     private var file: URL?
@@ -176,14 +176,6 @@ final class IOSBackgroundRecording {
         }
     }
 
-    func rebuildEngine() throws {
-        guard ownsAudioSession else { throw VoiceError.recording }
-        // A route/format change can stop and uninitialize the engine. Rebuild
-        // on the existing session without requesting microphone activation.
-        releaseEngine()
-        try startEngine()
-    }
-
     private func startEngine() throws {
         let engine = AVAudioEngine()
         let input = engine.inputNode
@@ -209,13 +201,13 @@ final class IOSBackgroundRecording {
         sink.begin()
     }
 
+    func discardPending() {
+        sink?.discard()
+    }
+
     func finish(at hostTime: UInt64) throws -> Data {
         guard let audio = sink?.finish(at: hostTime), !audio.isEmpty else { throw VoiceError.emptyAudio }
         return audio
-    }
-
-    func discard() {
-        sink?.discard()
     }
 
     func stop() {
