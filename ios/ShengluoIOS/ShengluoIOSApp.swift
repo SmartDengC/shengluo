@@ -7,20 +7,20 @@ struct ShengluoIOSApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView(controller: controller)
-                .onOpenURL { url in
-                    controller.handleLaunchURL(url)
-                }
         }
     }
 }
 
 struct ContentView: View {
     @ObservedObject var controller: IOSVoiceController
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab = 0
+    @State private var keyboardSessionRequested = false
+    @State private var showKeyboardReturnHint = false
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            VoiceHomeView(controller: controller)
+            VoiceHomeView(controller: controller, showKeyboardReturnHint: showKeyboardReturnHint)
                 .tabItem {
                     Label("语音", systemImage: "waveform")
                 }
@@ -47,5 +47,28 @@ struct ContentView: View {
         .onChange(of: controller.launchedFromKeyboard) { _, fromKeyboard in
             if fromKeyboard { selectedTab = 0 }
         }
+        .onOpenURL { url in
+            if url == KeyboardHandoff.startKeyboardSessionURL {
+                selectedTab = 0
+                showKeyboardReturnHint = true
+                keyboardSessionRequested = true
+                startRequestedKeyboardSession()
+            } else {
+                controller.handleLaunchURL(url)
+            }
+        }
+        .onChange(of: scenePhase) {
+            if scenePhase == .background {
+                showKeyboardReturnHint = false
+                controller.stopTranslationPlayback()
+            }
+            startRequestedKeyboardSession()
+        }
+    }
+
+    private func startRequestedKeyboardSession() {
+        guard keyboardSessionRequested, scenePhase == .active else { return }
+        keyboardSessionRequested = false
+        Task { await controller.startKeyboardSession() }
     }
 }

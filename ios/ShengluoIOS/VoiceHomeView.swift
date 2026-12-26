@@ -5,47 +5,65 @@ struct VoiceHomeView: View {
     @ObservedObject var controller: IOSVoiceController
     @ObservedObject private var settings: IOSPreferences
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let showKeyboardReturnHint: Bool
 
-    init(controller: IOSVoiceController) {
+    init(controller: IOSVoiceController, showKeyboardReturnHint: Bool) {
         self.controller = controller
         self.settings = controller.settings
+        self.showKeyboardReturnHint = showKeyboardReturnHint
     }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 20) {
-                    keyboardSessionCard
-
-                    if controller.launchedFromKeyboard {
-                        keyboardBanner
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 20) {
+                        recordingControls
+                        statusContent
                     }
-
-                    Picker("模式", selection: $controller.selectedAction) {
-                        ForEach(VoiceAction.allCases) { action in
-                            Text(action.title).tag(action)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .disabled(controller.isRecording || controller.isBusy)
-
-                    if controller.selectedAction == .translate {
-                        languageBar
-                    }
-
-                    if controller.selectedAction == .rewrite {
-                        rewriteCard
-                    }
-
-                    recordingStage
-
-                    statusContent
+                    .padding()
                 }
-                .padding()
+                .task(id: controller.phase) {
+                    guard case .result(let item) = controller.phase,
+                          item.action == .ask || item.speechLanguage != nil else { return }
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
+                        proxy.scrollTo("voiceAnswer", anchor: .top)
+                    }
+                }
             }
             .navigationTitle("声落")
             .background(Color(.systemGroupedBackground))
+            .onDisappear { controller.stopTranslationPlayback() }
         }
+    }
+
+    @ViewBuilder
+    private var recordingControls: some View {
+        keyboardSessionCard
+
+        if controller.launchedFromKeyboard, controller.selectedAction.allowsAutomaticKeyboardInsertion {
+            keyboardBanner
+        }
+
+        Picker("模式", selection: $controller.selectedAction) {
+            ForEach(VoiceAction.allCases) { action in
+                Text(action == .dictate ? "转文字" : action.title).tag(action)
+            }
+        }
+        .pickerStyle(.segmented)
+        .disabled(controller.isRecording || !controller.canToggleRecording)
+
+        if controller.selectedAction == .translate {
+            languageBar
+        }
+
+        if controller.selectedAction == .rewrite {
+            rewriteCard
+        }
+
+        recordingStage
     }
 
     private var keyboardSessionCard: some View {
@@ -61,7 +79,9 @@ struct VoiceHomeView: View {
             }
 
             if controller.keyboardSessionExpiresAt != nil {
-                Text("会话已开启。切到备忘录或微信，在声落键盘里开始、停止和回填。")
+                Text(showKeyboardReturnHint
+                     ? "会话已开启。用 App 切换器回到刚才的 App，再点声落键盘的麦克风。"
+                     : "会话已开启。切到要输入的 App，在声落键盘里开始、停止和回填。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 Button("关闭会话") { controller.endKeyboardSession() }
@@ -74,7 +94,7 @@ struct VoiceHomeView: View {
                     Task { await controller.startKeyboardSession() }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(controller.isStartingKeyboardSession || controller.isRecording || controller.isBusy)
+                .disabled(controller.isRecording || !controller.canToggleRecording)
             }
             if let message = controller.keyboardSessionError {
                 Text(message)
@@ -180,11 +200,26 @@ struct VoiceHomeView: View {
                 }
                 .frame(width: 170, height: 170)
             }
-            .disabled(controller.isBusy || controller.isStartingKeyboardSession || controller.keyboardSessionExpiresAt != nil)
+            .disabled(!controller.canToggleRecording)
+            .accessibilityLabel(controller.isRecording ? "结束录音" : "开始\(modeTitle(controller.selectedAction))")
 
             Text(stageCaption)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+
+            if controller.keyboardSessionExpiresAt != nil, controller.canToggleRecording {
+                Text("在声落内开始录音会结束后台键盘听写。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            if controller.selectedAction == .dictate, settings.smartDictation,
+               !controller.isRecording, controller.canToggleRecording {
+                Button("录音并智能整理") {
+                    Task { await controller.toggleRecording(smartDictation: true) }
+                }
+                .font(.footnote)
+            }
 
             if controller.isRecording || controller.isBusy {
                 Button("取消", role: .cancel) {
@@ -198,43 +233,84 @@ struct VoiceHomeView: View {
 
     private var stageCaption: String {
         switch controller.phase {
-        case .idle:
-            "点击开始\(controller.selectedAction.title)"
-        case .recording(let action, _):
-            "正在录音（\(action.title)），再次点击完成"
+        case .idle, .result, .error:
+            "点击开始\(modeTitle(controller.selectedAction))"
+        case .recording(let action, let smart):
+            "正在录音（\(smart ? "智能听写" : modeTitle(action))），再次点击完成"
         case .transcribing:
             "正在转写语音…"
-        case .processing:
-            "正在处理文本…"
-        case .result:
-            "点击继续录制"
-        case .error:
-            "点击重新录制"
+        case .processing(let action):
+            action == .ask ? "正在生成回答…" : "正在处理文本…"
         }
+    }
+
+    private func modeTitle(_ action: VoiceAction) -> String {
+        action == .dictate ? "语音转文字" : action.title
+    }
+
+    private func resultActions(_ item: IOSVoiceController.ResultItem) -> some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
+            Button {
+                controller.copyToClipboard(item.text)
+            } label: {
+                Label("复制", systemImage: "doc.on.doc")
+                    .frame(maxWidth: .infinity)
+            }
+            Button {
+                controller.stageForKeyboard(item.text, action: item.action)
+            } label: {
+                Label(item.savedForKeyboard ? "已存至键盘" : "发到键盘", systemImage: "keyboard")
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .buttonStyle(.bordered)
     }
 
     @ViewBuilder
     private var statusContent: some View {
         switch controller.phase {
         case .result(let item):
-            VStack(alignment: .leading, spacing: 12) {
+            let isAnswer = item.action == .ask && item.searchURL == nil
+            VStack(alignment: .leading, spacing: isAnswer ? 16 : 12) {
                 HStack {
                     Text(item.detail)
-                        .font(.caption.weight(.medium))
+                        .font(isAnswer ? .subheadline.weight(.semibold) : .caption.weight(.medium))
                         .foregroundStyle(.secondary)
+                        .accessibilityAddTraits(.isHeader)
                     Spacer()
                     Button {
                         controller.dismissResult()
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.tertiary)
+                            .font(isAnswer ? .title3 : .body)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("关闭结果")
                 }
 
-                Text(item.text)
-                    .font(.body)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if isAnswer {
+                    if let question = item.rawTranscript?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !question.isEmpty {
+                        Text(question)
+                            .font(.title3.weight(.semibold))
+                            .accessibilityAddTraits(.isHeader)
+                            .textSelection(.enabled)
+                    }
+                    resultActions(item)
+                    Divider()
+                    VoiceAnswerView(item.text)
+                } else {
+                    Text(item.text)
+                        .font(.body)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
 
                 if let url = item.searchURL {
                     Button {
@@ -246,26 +322,28 @@ struct VoiceHomeView: View {
                     .buttonStyle(.borderedProminent)
                 }
 
-                HStack(spacing: 10) {
-                    Button {
-                        controller.copyToClipboard(item.text)
-                    } label: {
-                        Label("复制", systemImage: "doc.on.doc")
-                            .frame(maxWidth: .infinity)
+                if !isAnswer {
+                    if item.speechLanguage != nil {
+                        Button {
+                            controller.toggleTranslationPlayback()
+                        } label: {
+                            Label(controller.isReadingTranslation ? "停止朗读" : "朗读译文",
+                                  systemImage: controller.isReadingTranslation ? "stop.fill" : "speaker.wave.2")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        if let error = controller.translationPlaybackError {
+                            Text(error)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                    .buttonStyle(.bordered)
-
-                    Button {
-                        controller.stageForKeyboard(item.text, action: item.action)
-                    } label: {
-                        Label(item.savedForKeyboard ? "已存至键盘" : "发到键盘", systemImage: "keyboard")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
+                    resultActions(item)
                 }
             }
-            .padding(14)
+            .padding(isAnswer ? 18 : 14)
             .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+            .id("voiceAnswer")
 
         case .error(let err):
             VStack(alignment: .leading, spacing: 10) {

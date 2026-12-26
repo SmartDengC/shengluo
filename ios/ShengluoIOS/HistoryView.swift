@@ -48,9 +48,13 @@ struct HistoryView: View {
                                 }
                                 .buttonStyle(.borderless)
                             }
-                            Text(entry.text)
-                                .font(.body)
-                                .textSelection(.enabled)
+                            if entry.action == .ask {
+                                VoiceAnswerView(entry.text)
+                            } else {
+                                Text(entry.text)
+                                    .font(.body)
+                                    .textSelection(.enabled)
+                            }
                         }
                         .padding(.vertical, 4)
                         .swipeActions(edge: .trailing) {

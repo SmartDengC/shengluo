@@ -550,7 +550,7 @@ final class VoiceController: ObservableObject {
                     case .dictate:
                         if request.smart {
                             self.presentation = .busy("正在整理", "按 Esc 取消")
-                            let polished = try await client.polish(text, style: request.style)
+                            let polished = try await client.dictationText(text, style: request.style, smart: true)
                             guard self.generation == token else { return }
                             await self.deliver(polished, request: request, started: started)
                         } else {

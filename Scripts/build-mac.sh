@@ -20,7 +20,8 @@ done
 
 binary="$staging/Contents/MacOS/Shengluo"
 xcrun lipo -create .build/Shengluo-arm64 .build/Shengluo-x86_64 -output "$binary"
-xcrun lipo "$binary" -verify_arch arm64 x86_64
+xcrun lipo "$binary" -verify_arch arm64
+xcrun lipo "$binary" -verify_arch x86_64
 identity="${SHENGLUO_SIGN_IDENTITY:--}"
 /usr/bin/codesign --force --sign "$identity" "$staging"
 /usr/bin/codesign --verify --strict "$staging"

@@ -19,6 +19,11 @@ final class KeyboardViewModel: ObservableObject {
     @Published var voiceState: VoiceState = .idle
     @Published var sessionAvailable = false
     @Published var voiceNotice: String?
+    @Published var keyboardPage: KeyboardPage = .voice
+    var micFrame = CGRect.null
+    var acceptsMicDrag: Bool {
+        hasFullAccess && (voiceState == .recording || (sessionAvailable && voiceState == .idle))
+    }
 
     func refresh(hasFullAccess: Bool, needsSwitchKey: Bool) {
         self.hasFullAccess = hasFullAccess
@@ -42,7 +47,12 @@ final class KeyboardViewModel: ObservableObject {
         }
         pendingFill = store.peekPendingInsertion().map { item in
             let autoInsert = store.defaults.object(forKey: "autoInsertFromKeyboard") as? Bool ?? true
-            let reason = autoInsert ? "结果已就绪，请确认输入位置后填入。" : "自动回填已关闭。"
+            let reason: String
+            if item.action == .ask {
+                reason = "问答结果已就绪，可手动填入。"
+            } else {
+                reason = autoInsert ? "结果已就绪，请确认输入位置后填入。" : "自动回填已关闭。"
+            }
             return KeyboardPendingFill(text: item.text, reason: reason)
         }
     }
@@ -54,7 +64,7 @@ final class KeyboardViewModel: ObservableObject {
     }
 }
 
-final class KeyboardViewController: UIInputViewController {
+final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDelegate {
     private struct InputLocation: Equatable {
         let document: UUID
         let before: String?
@@ -63,6 +73,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private let viewModel = KeyboardViewModel()
+    private let keyHaptic = UIImpactFeedbackGenerator(style: .light)
     private var hostingController: UIHostingController<KeyboardRootView>?
     private var voiceMonitor: Task<Void, Never>?
     private var request: InPlaceVoice.Command?
@@ -83,6 +94,7 @@ final class KeyboardViewController: UIInputViewController {
             onBackspace: { [weak self] in self?.handleBackspace() },
             onSpace: { [weak self] in self?.textDocumentProxy.insertText(" ") },
             onReturn: { [weak self] in self?.textDocumentProxy.insertText("\n") },
+            onInsertText: { [weak self] text in self?.insertKey(text) },
             onNextKeyboard: { [weak self] in self?.advanceToNextInputMode() }
         )
         let hosting = UIHostingController(rootView: rootView)
@@ -100,6 +112,36 @@ final class KeyboardViewController: UIInputViewController {
         ])
         hosting.didMove(toParent: self)
         hostingController = hosting
+
+        let pagePan = UIPanGestureRecognizer(target: self, action: #selector(handlePagePan(_:)))
+        pagePan.delegate = self
+        pagePan.maximumNumberOfTouches = 1
+        hosting.view.addGestureRecognizer(pagePan)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard viewModel.keyboardPage == .voice, viewModel.acceptsMicDrag,
+              let surface = gestureRecognizer.view else { return true }
+        // The microphone uses its own drag to distinguish swipes from a language selection.
+        return !viewModel.micFrame.contains(touch.location(in: surface))
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+        let velocity = pan.velocity(in: pan.view)
+        return viewModel.keyboardPage.pageAfterSwipe(
+            CGSize(width: velocity.x, height: velocity.y), minimumDistance: 0
+        ) != nil
+    }
+
+    @objc private func handlePagePan(_ pan: UIPanGestureRecognizer) {
+        guard pan.state == .ended else { return }
+        let translation = pan.translation(in: pan.view)
+        guard let page = viewModel.keyboardPage.pageAfterSwipe(
+            CGSize(width: translation.x, height: translation.y)
+        ) else { return }
+        viewModel.keyboardPage = page
+        UISelectionFeedbackGenerator().selectionChanged()
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -107,12 +149,13 @@ final class KeyboardViewController: UIInputViewController {
         isVisible = true
         // The host's input-mode state can be unavailable while the keyboard is appearing.
         viewModel.refresh(hasFullAccess: hasFullAccess, needsSwitchKey: needsInputModeSwitchKey)
+        updateVoice()
         if let deferredFill, hasFullAccess {
             viewModel.pendingFill = deferredFill
         } else if hasFullAccess,
-           AppGroupStore.shared.defaults.object(forKey: "autoInsertFromKeyboard") as? Bool ?? true,
-           AppGroupStore.shared.peekPendingInsertion() != nil {
-            insertPendingText()
+                  AppGroupStore.shared.defaults.object(forKey: "autoInsertFromKeyboard") as? Bool ?? true,
+                  let item = AppGroupStore.shared.consumePendingInsertion(automatically: true) {
+            insert(item.text)
         }
         voiceMonitor?.cancel()
         voiceMonitor = Task { [weak self] in
@@ -169,6 +212,12 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    private func insertKey(_ text: String) {
+        textDocumentProxy.insertText(text)
+        keyHaptic.impactOccurred()
+        keyHaptic.prepare()
+    }
+
     private func toggleVoice(action: VoiceAction) {
         guard hasFullAccess else { return }
         if let request {
@@ -182,7 +231,8 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
         guard let session = AppGroupStore.shared.inPlaceSession() else {
-            viewModel.voiceNotice = "请先在声落首页开启「键盘听写」。"
+            viewModel.sessionAvailable = false
+            viewModel.voiceNotice = nil
             return
         }
 

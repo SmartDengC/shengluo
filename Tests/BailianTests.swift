@@ -65,6 +65,28 @@ final class BailianTests: XCTestCase {
         }
     }
 
+    func testNASQuestionStaysVerbatimInPlainDictation() async throws {
+        let stub = Stub(statuses: [200, 200])
+        let client = try Bailian(workspace: "workspace", apiKey: "test-key", log: { _ in }) {
+            try await stub.respond(to: $0)
+        }
+        let question = "NAS 怎么做异地备份？"
+        let style = TextStyle(tone: nil, description: "", chinese: "简体中文", english: "美式英语")
+
+        let text = try await client.dictationText(question, style: style, smart: false)
+        XCTAssertEqual(text, question)
+        let plainRequests = await stub.requests
+        XCTAssertTrue(plainRequests.isEmpty)
+
+        _ = try await client.dictationText(question, style: style, smart: true)
+        _ = try await client.ask(question, style: style)
+        let requests = await stub.requests
+        let messages = try requests.map { try XCTUnwrap(payload($0)["messages"] as? [[String: String]]) }
+        XCTAssertEqual(messages.map { $0.last?["content"] }, [question, question])
+        XCTAssertTrue(messages[0][0]["content"]?.contains("不要回答问题") == true)
+        XCTAssertTrue(messages[1][0]["content"]?.contains("回答用户口述的问题") == true)
+    }
+
     private func payload(_ request: URLRequest) throws -> [String: Any] {
         let bytes = try XCTUnwrap(request.httpBody)
         return try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])

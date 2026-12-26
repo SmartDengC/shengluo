@@ -1,10 +1,15 @@
 import Foundation
 
+extension VoiceAction {
+    var allowsAutomaticKeyboardInsertion: Bool { self != .ask }
+}
+
 enum KeyboardHandoff {
     static let appGroupID = "group.com.shengluo.ios"
     static let keychainService = "com.shengluo.ios.bailian"
     static let keychainAccount = "beijing-api-key"
     static let urlScheme = "shengluo"
+    static let startKeyboardSessionURL = URL(string: "\(urlScheme)://keyboard-session")!
     static let defaultPendingLifetime: TimeInterval = 300
 
     struct PendingInsertion: Codable, Equatable, Sendable {
@@ -152,8 +157,9 @@ final class AppGroupStore: @unchecked Sendable {
         return item
     }
 
-    func consumePendingInsertion(at now: Date = .now) -> KeyboardHandoff.PendingInsertion? {
-        let item = peekPendingInsertion(at: now)
+    func consumePendingInsertion(at now: Date = .now, automatically: Bool = false) -> KeyboardHandoff.PendingInsertion? {
+        guard let item = peekPendingInsertion(at: now),
+              !automatically || item.action.allowsAutomaticKeyboardInsertion else { return nil }
         clearPendingInsertion()
         return item
     }

@@ -51,7 +51,7 @@ struct IOSSettingsView: View {
                 }
 
                 Section("识别与偏好") {
-                    Toggle("智能听写（自动润色）", isOn: $settings.smartDictation)
+                    Toggle("在语音首页显示智能整理入口", isOn: $settings.smartDictation)
                     Toggle("触感反馈", isOn: $settings.hapticsEnabled)
                     Toggle("结果自动发送至语音键盘", isOn: $settings.autoInsertFromKeyboard)
                     Picker("录音识别语种", selection: $settings.sourceLanguage) {

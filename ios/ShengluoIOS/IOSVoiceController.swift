@@ -1,11 +1,12 @@
+@preconcurrency import AVFoundation
 import Foundation
 import UIKit
 
 @MainActor
-final class IOSVoiceController: ObservableObject {
+final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     enum Phase: Equatable {
         case idle
-        case recording(action: VoiceAction, started: Date)
+        case recording(action: VoiceAction, smart: Bool)
         case transcribing(action: VoiceAction)
         case processing(action: VoiceAction)
         case result(ResultItem)
@@ -19,6 +20,7 @@ final class IOSVoiceController: ObservableObject {
         let detail: String
         let searchURL: URL?
         let savedForKeyboard: Bool
+        let speechLanguage: String?
     }
 
     struct ErrorItem: Equatable {
@@ -30,7 +32,12 @@ final class IOSVoiceController: ObservableObject {
     @Published var selectedAction: VoiceAction = .dictate
     @Published var rewriteInput: String = ""
     @Published var rewriteReadOnly: Bool = false
-    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var phase: Phase = .idle {
+        didSet {
+            stopTranslationPlayback()
+            translationPlaybackError = nil
+        }
+    }
     @Published private(set) var audioLevel: Double = 0
     @Published private(set) var launchedFromKeyboard = false
     @Published private(set) var connectionStatus: String?
@@ -38,10 +45,20 @@ final class IOSVoiceController: ObservableObject {
     @Published private(set) var keyboardSessionExpiresAt: Date?
     @Published private(set) var isStartingKeyboardSession = false
     @Published private(set) var keyboardSessionError: String?
+    @Published private(set) var isReadingTranslation = false
+    @Published private(set) var translationPlaybackError: String?
+    @Published private var isPreparingRecording = false
 
     let settings: IOSPreferences
     private let recording = IOSRecording()
     private let backgroundRecording = IOSBackgroundRecording()
+    private lazy var translationSynthesizer: AVSpeechSynthesizer = {
+        let synthesizer = AVSpeechSynthesizer()
+        synthesizer.usesApplicationAudioSession = false
+        synthesizer.delegate = self
+        return synthesizer
+    }()
+    private var translationUtterance: AVSpeechUtterance?
     private var keyboardSession: InPlaceVoice.Session?
     private var keyboardSessionTask: Task<Void, Never>?
     private var keyboardRequest: InPlaceVoice.Command?
@@ -56,6 +73,7 @@ final class IOSVoiceController: ObservableObject {
 
     init(settings: IOSPreferences = IOSPreferences()) {
         self.settings = settings
+        super.init()
         Diagnostics.setLogDirectory(settings.store.sharedLogDirectory)
         IOSRecording.removeAbandonedAudio()
         settings.store.clearInPlaceSession()
@@ -84,6 +102,10 @@ final class IOSVoiceController: ObservableObject {
         }
     }
 
+    var canToggleRecording: Bool {
+        !isBusy && !isStartingKeyboardSession && !isPreparingRecording
+    }
+
     func handleLaunchURL(_ url: URL) {
         guard let launch = KeyboardHandoff.parseLaunchURL(url) else { return }
         selectedAction = launch.action
@@ -99,12 +121,14 @@ final class IOSVoiceController: ObservableObject {
         }
     }
 
-    func toggleRecording() async {
+    func toggleRecording(smartDictation: Bool = false) async {
+        guard canToggleRecording else { return }
         if isRecording {
             stopAndProcess()
             return
         }
-        guard !isBusy, !isStartingKeyboardSession else { return }
+        let action = selectedAction
+        let smart = action == .dictate && smartDictation
         let apiKey = (try? IOSCredential.read()) ?? ""
         guard !settings.workspace.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !apiKey.isEmpty else {
@@ -116,7 +140,7 @@ final class IOSVoiceController: ObservableObject {
             return
         }
 
-        if selectedAction == .rewrite && rewriteInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if action == .rewrite && rewriteInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             phase = .error(ErrorItem(
                 message: "请先输入或粘贴需要改写的文本。",
                 rawTranscript: nil,
@@ -125,6 +149,9 @@ final class IOSVoiceController: ObservableObject {
             return
         }
 
+        isPreparingRecording = true
+        defer { isPreparingRecording = false }
+        stopTranslationPlayback()
         let granted = await IOSRecording.requestPermission()
         guard granted else {
             phase = .error(ErrorItem(
@@ -141,7 +168,7 @@ final class IOSVoiceController: ObservableObject {
             haptic(.medium)
             lastTranscript = nil
             lastAudio = nil
-            phase = .recording(action: selectedAction, started: .now)
+            phase = .recording(action: action, smart: smart)
             startMetering()
         } catch {
             phase = .error(ErrorItem(
@@ -153,10 +180,11 @@ final class IOSVoiceController: ObservableObject {
     }
 
     func startKeyboardSession() async {
-        guard keyboardSession == nil, !isStartingKeyboardSession, !isRecording, !isBusy else { return }
+        guard keyboardSession == nil, !isStartingKeyboardSession, !isPreparingRecording, !isRecording, !isBusy else { return }
         isStartingKeyboardSession = true
         keyboardSessionError = nil
         defer { isStartingKeyboardSession = false }
+        stopTranslationPlayback()
         do {
             _ = try makeClient()
             guard await IOSRecording.requestPermission() else { throw VoiceError.microphone }
@@ -262,6 +290,7 @@ final class IOSVoiceController: ObservableObject {
                 return
             }
             do {
+                stopTranslationPlayback()
                 try backgroundRecording.begin()
                 lastTranscript = nil
                 keyboardRequest = command
@@ -290,7 +319,7 @@ final class IOSVoiceController: ObservableObject {
         do {
             let audio = try backgroundRecording.finish(at: hostTime)
             let request = VoiceRequest(
-                action: command.action, smart: settings.smartDictation, language: command.language,
+                action: command.action, smart: false, language: command.language,
                 languageHint: settings.sourceLanguage, style: settings.textStyle(), selection: nil, readOnly: false
             )
             lastRequest = request
@@ -330,7 +359,7 @@ final class IOSVoiceController: ObservableObject {
     }
 
     func stopAndProcess() {
-        guard case .recording(let action, _) = phase else { return }
+        guard case .recording(let action, let smart) = phase else { return }
         stopMetering()
         audioLevel = 0
         do {
@@ -338,7 +367,7 @@ final class IOSVoiceController: ObservableObject {
             haptic(.light)
             let request = VoiceRequest(
                 action: action,
-                smart: settings.smartDictation,
+                smart: smart,
                 language: settings.language,
                 languageHint: settings.sourceLanguage,
                 style: settings.textStyle(),
@@ -365,6 +394,55 @@ final class IOSVoiceController: ObservableObject {
     func copyToClipboard(_ text: String) {
         UIPasteboard.general.string = text
         haptic(.light)
+    }
+
+    func toggleTranslationPlayback() {
+        if isReadingTranslation {
+            stopTranslationPlayback()
+            return
+        }
+        guard case .result(let result) = phase, let language = result.speechLanguage else { return }
+        translationPlaybackError = nil
+        guard canToggleRecording, keyboardRecordingStarted == nil else {
+            translationPlaybackError = "请先结束录音，再朗读译文。"
+            return
+        }
+        let baseLanguage = language.split(separator: "-").first
+        guard let voice = AVSpeechSynthesisVoice(language: language) ?? AVSpeechSynthesisVoice.speechVoices().first(where: {
+            $0.language.split(separator: "-").first == baseLanguage
+        }) else {
+            translationPlaybackError = "系统没有可用的目标语言语音。"
+            return
+        }
+
+        let utterance = AVSpeechUtterance(string: result.text)
+        utterance.voice = voice
+        translationUtterance = utterance
+        isReadingTranslation = true
+        translationSynthesizer.speak(utterance)
+    }
+
+    func stopTranslationPlayback() {
+        guard translationUtterance != nil else { return }
+        translationUtterance = nil
+        isReadingTranslation = false
+        translationSynthesizer.stopSpeaking(at: .immediate)
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        finishTranslationPlayback(ObjectIdentifier(utterance))
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        finishTranslationPlayback(ObjectIdentifier(utterance))
+    }
+
+    private nonisolated func finishTranslationPlayback(_ id: ObjectIdentifier) {
+        Task { @MainActor [weak self] in
+            guard let self, let utterance = self.translationUtterance, ObjectIdentifier(utterance) == id else { return }
+            self.translationUtterance = nil
+            self.isReadingTranslation = false
+        }
     }
 
     func stageForKeyboard(_ text: String, action: VoiceAction) {
@@ -421,12 +499,9 @@ final class IOSVoiceController: ObservableObject {
                 case .dictate:
                     if request.smart {
                         phase = .processing(action: .dictate)
-                        output = try await client.polish(transcript, style: request.style)
-                        detail = "智能听写"
-                    } else {
-                        output = transcript
-                        detail = "原始转写"
                     }
+                    output = try await client.dictationText(transcript, style: request.style, smart: request.smart)
+                    detail = request.smart ? "智能听写" : "语音转文字"
                 case .translate:
                     phase = .processing(action: .translate)
                     output = try await client.translate(transcript, to: request.language, style: request.style)
@@ -454,7 +529,8 @@ final class IOSVoiceController: ObservableObject {
 
                 try Task.checkCancellation()
                 settings.record(output, request: request, audio: audio)
-                let savedForKeyboard = keyboardCommand != nil || launchedFromKeyboard || settings.autoInsertFromKeyboard
+                let savedForKeyboard = request.action.allowsAutomaticKeyboardInsertion &&
+                    (keyboardCommand != nil || launchedFromKeyboard || settings.autoInsertFromKeyboard)
                 if let keyboardCommand {
                     guard keyboardRequest?.requestID == keyboardCommand.requestID else { return }
                     publishKeyboardResponse(.completed, for: keyboardCommand, message: output)
@@ -471,7 +547,8 @@ final class IOSVoiceController: ObservableObject {
                     rawTranscript: transcript,
                     detail: detail,
                     searchURL: searchURL,
-                    savedForKeyboard: savedForKeyboard
+                    savedForKeyboard: savedForKeyboard,
+                    speechLanguage: request.translationSpeechLanguage
                 ))
             } catch is CancellationError {
                 if keyboardCommand == nil { phase = .idle }
@@ -528,6 +605,21 @@ final class IOSVoiceController: ObservableObject {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         case .error:
             UINotificationFeedbackGenerator().notificationOccurred(.error)
+        }
+    }
+}
+
+private extension VoiceRequest {
+    var translationSpeechLanguage: String? {
+        guard action == .translate else { return nil }
+        switch language {
+        case .english: return style.english == "英式英语" ? "en-GB" : "en-US"
+        case .chinese: return style.chinese == "繁體中文" ? "zh-TW" : "zh-CN"
+        case .japanese: return "ja-JP"
+        case .korean: return "ko-KR"
+        case .french: return "fr-FR"
+        case .german: return "de-DE"
+        case .spanish: return "es-ES"
         }
     }
 }

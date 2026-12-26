@@ -91,8 +91,9 @@ struct Bailian: Sendable {
         ])
     }
 
-    func polish(_ transcript: String, style: TextStyle) async throws -> String {
-        try await generate(prompts.render(.polish, style: style), transcript)
+    func dictationText(_ transcript: String, style: TextStyle, smart: Bool) async throws -> String {
+        guard smart else { return transcript }
+        return try await generate(prompts.render(.polish, style: style), transcript)
     }
 
     func translate(_ transcript: String, to language: TranslationLanguage, style: TextStyle) async throws -> String {
