@@ -1,0 +1,470 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		02A25BE593D6AC0931DECFA9 /* HistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A403AC9F5AB0492537FCF80C /* HistoryView.swift */; };
+		20598147CCB82D2535C5C265 /* IOSCredential.swift in Sources */ = {isa = PBXBuildFile; fileRef = F78CA15A05880959FFC629CF /* IOSCredential.swift */; };
+		26204916487C384E074E828F /* Diagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27EDBA336E1A1A5B673063BF /* Diagnostics.swift */; };
+		2DF3F5EBA8BE407C1DC3175C /* Bailian.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFC479057BAEFE54A6E706D1 /* Bailian.swift */; };
+		3266979289F4D3FD89D94EBE /* IOSPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0ED388B73C19502AA37705 /* IOSPreferences.swift */; };
+		32B73F75D012A0F21F65614E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 70DA0EB113A8F6B4ADF19828 /* Assets.xcassets */; };
+		33C92ED00607675837528179 /* History.swift in Sources */ = {isa = PBXBuildFile; fileRef = C13C946AE6DED9E2E3D31B3A /* History.swift */; };
+		390A9CA321CAD006F9E493C0 /* AppGroupStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 945DF41E0520F6126E63D709 /* AppGroupStore.swift */; };
+		56B5D0689AC8965AA5ECABA6 /* Prompts in Resources */ = {isa = PBXBuildFile; fileRef = E838DE46297CB0839D1874B8 /* Prompts */; };
+		5B65C354B1D444D0F315822D /* IOSRecording.swift in Sources */ = {isa = PBXBuildFile; fileRef = B19A6C5F864BFB79C9FBC78C /* IOSRecording.swift */; };
+		65F655F052D8CE4E89F172CC /* IOSCredential.swift in Sources */ = {isa = PBXBuildFile; fileRef = F78CA15A05880959FFC629CF /* IOSCredential.swift */; };
+		6DC052B251923BEF36B84E41 /* IOSVoiceController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8A2BC0A3EBA337E1A78328F /* IOSVoiceController.swift */; };
+		774FFE1403E9D307968F97CF /* Prompts in Resources */ = {isa = PBXBuildFile; fileRef = E838DE46297CB0839D1874B8 /* Prompts */; };
+		882044FF861DD0DB45B51192 /* PromptLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A8846AA8AF9974B9566912F /* PromptLibrary.swift */; };
+		882D8A5E62AEEE01A2F3AF46 /* VoiceOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2497ECD346DF006CA520ACE2 /* VoiceOptions.swift */; };
+		8FFAF52746BAE15EECB8FC90 /* Dictionary.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEB58B30EE9FF4CEF4E76448 /* Dictionary.swift */; };
+		9ADEE615DD3F8EDC67C1753C /* Bailian.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFC479057BAEFE54A6E706D1 /* Bailian.swift */; };
+		BB68BA1400B596C56F118360 /* PromptLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A8846AA8AF9974B9566912F /* PromptLibrary.swift */; };
+		C251AB692E93A6BA3A6C4A8E /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F61EC2F08FB2F1A82B39BC6 /* KeyboardViewController.swift */; };
+		C608A8EB0DDB927AA4B4F8BC /* DictionaryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C33B9D1A407AB3FC90EFC88 /* DictionaryView.swift */; };
+		CEBABD4631567121DBF89FF6 /* ShengluoKeyboard.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 57F530386BC2CA50D61B795E /* ShengluoKeyboard.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		CF7DF829F695DE21DA9CAA09 /* VoiceHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 982101FF4CC5C4053313A959 /* VoiceHomeView.swift */; };
+		D326AF18D2EAB7B2583342C4 /* VoiceOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2497ECD346DF006CA520ACE2 /* VoiceOptions.swift */; };
+		DA633901D9BF0EB30A1E3D93 /* Diagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27EDBA336E1A1A5B673063BF /* Diagnostics.swift */; };
+		DAC83684586859BAA9479EBD /* AppGroupStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 945DF41E0520F6126E63D709 /* AppGroupStore.swift */; };
+		DC7B29A9E545B36117C23427 /* ShengluoIOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4AAAEB5A974E3295275C07D /* ShengluoIOSApp.swift */; };
+		DD105EF0968D6F382AC1EB7F /* History.swift in Sources */ = {isa = PBXBuildFile; fileRef = C13C946AE6DED9E2E3D31B3A /* History.swift */; };
+		E767FE39269EF3CB7D649362 /* IOSSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4F4F5E4CCD41B69E9BA4D59 /* IOSSettingsView.swift */; };
+		EA8CCC70EBEDB2C2B99FE9D3 /* KeyboardRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CE8B5899E9AA54830BF602D /* KeyboardRootView.swift */; };
+		FD542C3A759755D4B982AB2F /* Dictionary.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEB58B30EE9FF4CEF4E76448 /* Dictionary.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		51215637B31DFCE5DBA3C569 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 47BF9674C805E3E458B9FC64 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = D1044CDC6F97798CB1C245E2;
+			remoteInfo = ShengluoKeyboard;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		2CAFD0E4C3FDE96441A76379 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				CEBABD4631567121DBF89FF6 /* ShengluoKeyboard.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		2497ECD346DF006CA520ACE2 /* VoiceOptions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = VoiceOptions.swift; path = ../Sources/VoiceOptions.swift; sourceTree = SOURCE_ROOT; };
+		27EDBA336E1A1A5B673063BF /* Diagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Diagnostics.swift; path = ../Sources/Diagnostics.swift; sourceTree = SOURCE_ROOT; };
+		2A0ED388B73C19502AA37705 /* IOSPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = IOSPreferences.swift; path = Shared/IOSPreferences.swift; sourceTree = SOURCE_ROOT; };
+		3C33B9D1A407AB3FC90EFC88 /* DictionaryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DictionaryView.swift; path = ShengluoIOS/DictionaryView.swift; sourceTree = SOURCE_ROOT; };
+		3F61EC2F08FB2F1A82B39BC6 /* KeyboardViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KeyboardViewController.swift; path = ShengluoKeyboard/KeyboardViewController.swift; sourceTree = SOURCE_ROOT; };
+		41997B523EFD2630B353AF12 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = ShengluoKeyboard/Info.plist; sourceTree = SOURCE_ROOT; };
+		4A8846AA8AF9974B9566912F /* PromptLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PromptLibrary.swift; path = ../Sources/PromptLibrary.swift; sourceTree = SOURCE_ROOT; };
+		4D44754CB26EB28E934A8658 /* ShengluoIOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; name = ShengluoIOS.entitlements; path = ShengluoIOS/ShengluoIOS.entitlements; sourceTree = SOURCE_ROOT; };
+		57F530386BC2CA50D61B795E /* ShengluoKeyboard.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ShengluoKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		5CE8B5899E9AA54830BF602D /* KeyboardRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KeyboardRootView.swift; path = ShengluoKeyboard/KeyboardRootView.swift; sourceTree = SOURCE_ROOT; };
+		70DA0EB113A8F6B4ADF19828 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = ShengluoIOS/Assets.xcassets; sourceTree = SOURCE_ROOT; };
+		83E8E56408E810E7F467BF43 /* ShengluoKeyboard.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; name = ShengluoKeyboard.entitlements; path = ShengluoKeyboard/ShengluoKeyboard.entitlements; sourceTree = SOURCE_ROOT; };
+		945DF41E0520F6126E63D709 /* AppGroupStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppGroupStore.swift; path = Shared/AppGroupStore.swift; sourceTree = SOURCE_ROOT; };
+		982101FF4CC5C4053313A959 /* VoiceHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = VoiceHomeView.swift; path = ShengluoIOS/VoiceHomeView.swift; sourceTree = SOURCE_ROOT; };
+		A403AC9F5AB0492537FCF80C /* HistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = HistoryView.swift; path = ShengluoIOS/HistoryView.swift; sourceTree = SOURCE_ROOT; };
+		AAE51AAD2324F1D094644923 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = ShengluoIOS/Info.plist; sourceTree = SOURCE_ROOT; };
+		B19A6C5F864BFB79C9FBC78C /* IOSRecording.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = IOSRecording.swift; path = ShengluoIOS/IOSRecording.swift; sourceTree = SOURCE_ROOT; };
+		B4AAAEB5A974E3295275C07D /* ShengluoIOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ShengluoIOSApp.swift; path = ShengluoIOS/ShengluoIOSApp.swift; sourceTree = SOURCE_ROOT; };
+		C13C946AE6DED9E2E3D31B3A /* History.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = History.swift; path = ../Sources/History.swift; sourceTree = SOURCE_ROOT; };
+		C8A2BC0A3EBA337E1A78328F /* IOSVoiceController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = IOSVoiceController.swift; path = ShengluoIOS/IOSVoiceController.swift; sourceTree = SOURCE_ROOT; };
+		CEB58B30EE9FF4CEF4E76448 /* Dictionary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Dictionary.swift; path = ../Sources/Dictionary.swift; sourceTree = SOURCE_ROOT; };
+		DFC479057BAEFE54A6E706D1 /* Bailian.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Bailian.swift; path = ../Sources/Bailian.swift; sourceTree = SOURCE_ROOT; };
+		E4F4F5E4CCD41B69E9BA4D59 /* IOSSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = IOSSettingsView.swift; path = ShengluoIOS/IOSSettingsView.swift; sourceTree = SOURCE_ROOT; };
+		E838DE46297CB0839D1874B8 /* Prompts */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Prompts; path = ../Resources/Prompts; sourceTree = SOURCE_ROOT; };
+		E967ED3C833895574A617D76 /* ShengluoIOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ShengluoIOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F78CA15A05880959FFC629CF /* IOSCredential.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = IOSCredential.swift; path = Shared/IOSCredential.swift; sourceTree = SOURCE_ROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		1D890F54E627D64585DC0E40 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		25FE7F5D5F021A21EFEB26D4 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		335EEB81473593A00FB587E0 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				945DF41E0520F6126E63D709 /* AppGroupStore.swift */,
+				F78CA15A05880959FFC629CF /* IOSCredential.swift */,
+				2A0ED388B73C19502AA37705 /* IOSPreferences.swift */,
+			);
+			name = Shared;
+			sourceTree = "<group>";
+		};
+		8689CEB63364BA2B347DC129 /* ShengluoIOS */ = {
+			isa = PBXGroup;
+			children = (
+				B4AAAEB5A974E3295275C07D /* ShengluoIOSApp.swift */,
+				B19A6C5F864BFB79C9FBC78C /* IOSRecording.swift */,
+				C8A2BC0A3EBA337E1A78328F /* IOSVoiceController.swift */,
+				982101FF4CC5C4053313A959 /* VoiceHomeView.swift */,
+				A403AC9F5AB0492537FCF80C /* HistoryView.swift */,
+				3C33B9D1A407AB3FC90EFC88 /* DictionaryView.swift */,
+				E4F4F5E4CCD41B69E9BA4D59 /* IOSSettingsView.swift */,
+				70DA0EB113A8F6B4ADF19828 /* Assets.xcassets */,
+				AAE51AAD2324F1D094644923 /* Info.plist */,
+				4D44754CB26EB28E934A8658 /* ShengluoIOS.entitlements */,
+			);
+			name = ShengluoIOS;
+			sourceTree = "<group>";
+		};
+		880DAFC84A754F542CA18BD1 /* ShengluoKeyboard */ = {
+			isa = PBXGroup;
+			children = (
+				3F61EC2F08FB2F1A82B39BC6 /* KeyboardViewController.swift */,
+				5CE8B5899E9AA54830BF602D /* KeyboardRootView.swift */,
+				41997B523EFD2630B353AF12 /* Info.plist */,
+				83E8E56408E810E7F467BF43 /* ShengluoKeyboard.entitlements */,
+			);
+			name = ShengluoKeyboard;
+			sourceTree = "<group>";
+		};
+		A4AC9DA795496340DC601B09 = {
+			isa = PBXGroup;
+			children = (
+				EBAC59EF6339EE0A09E91814 /* ShengluoCore */,
+				335EEB81473593A00FB587E0 /* Shared */,
+				8689CEB63364BA2B347DC129 /* ShengluoIOS */,
+				880DAFC84A754F542CA18BD1 /* ShengluoKeyboard */,
+				BC10956B8DCE3BA906E63179 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		BC10956B8DCE3BA906E63179 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				E967ED3C833895574A617D76 /* ShengluoIOS.app */,
+				57F530386BC2CA50D61B795E /* ShengluoKeyboard.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		EBAC59EF6339EE0A09E91814 /* ShengluoCore */ = {
+			isa = PBXGroup;
+			children = (
+				DFC479057BAEFE54A6E706D1 /* Bailian.swift */,
+				4A8846AA8AF9974B9566912F /* PromptLibrary.swift */,
+				2497ECD346DF006CA520ACE2 /* VoiceOptions.swift */,
+				CEB58B30EE9FF4CEF4E76448 /* Dictionary.swift */,
+				C13C946AE6DED9E2E3D31B3A /* History.swift */,
+				27EDBA336E1A1A5B673063BF /* Diagnostics.swift */,
+				E838DE46297CB0839D1874B8 /* Prompts */,
+			);
+			name = ShengluoCore;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		C81F02CBF6FF7441946DFE37 /* ShengluoIOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 291CBA9E42E27DBAB407159E /* Build configuration list for PBXNativeTarget "ShengluoIOS" */;
+			buildPhases = (
+				A640A9C5B9822DFBE51E4714 /* Sources */,
+				25FE7F5D5F021A21EFEB26D4 /* Frameworks */,
+				D503FF74DA624A367D82921E /* Resources */,
+				2CAFD0E4C3FDE96441A76379 /* Embed App Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				38F7BE5F2C8EBE150AC200D3 /* PBXTargetDependency */,
+			);
+			name = ShengluoIOS;
+			productName = ShengluoIOS;
+			productReference = E967ED3C833895574A617D76 /* ShengluoIOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+		D1044CDC6F97798CB1C245E2 /* ShengluoKeyboard */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C9316ECFB169E353FBE5C640 /* Build configuration list for PBXNativeTarget "ShengluoKeyboard" */;
+			buildPhases = (
+				1193052C9B6B717C9B6ED824 /* Sources */,
+				1D890F54E627D64585DC0E40 /* Frameworks */,
+				8C8F35CE13392096091CC666 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ShengluoKeyboard;
+			productName = ShengluoKeyboard;
+			productReference = 57F530386BC2CA50D61B795E /* ShengluoKeyboard.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		47BF9674C805E3E458B9FC64 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1620;
+				LastUpgradeCheck = 1620;
+				TargetAttributes = {
+					C81F02CBF6FF7441946DFE37 = {
+						CreatedOnToolsVersion = 16.2;
+					};
+					D1044CDC6F97798CB1C245E2 = {
+						CreatedOnToolsVersion = 16.2;
+					};
+				};
+			};
+			buildConfigurationList = 9D3CEA55C8FA1177195B857B /* Build configuration list for PBXProject "ShengluoIOS" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				"zh-Hans",
+				en,
+				Base,
+			);
+			mainGroup = A4AC9DA795496340DC601B09;
+			productRefGroup = BC10956B8DCE3BA906E63179 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				C81F02CBF6FF7441946DFE37 /* ShengluoIOS */,
+				D1044CDC6F97798CB1C245E2 /* ShengluoKeyboard */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		8C8F35CE13392096091CC666 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				774FFE1403E9D307968F97CF /* Prompts in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D503FF74DA624A367D82921E /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				56B5D0689AC8965AA5ECABA6 /* Prompts in Resources */,
+				32B73F75D012A0F21F65614E /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		1193052C9B6B717C9B6ED824 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2DF3F5EBA8BE407C1DC3175C /* Bailian.swift in Sources */,
+				BB68BA1400B596C56F118360 /* PromptLibrary.swift in Sources */,
+				882D8A5E62AEEE01A2F3AF46 /* VoiceOptions.swift in Sources */,
+				8FFAF52746BAE15EECB8FC90 /* Dictionary.swift in Sources */,
+				DD105EF0968D6F382AC1EB7F /* History.swift in Sources */,
+				DA633901D9BF0EB30A1E3D93 /* Diagnostics.swift in Sources */,
+				390A9CA321CAD006F9E493C0 /* AppGroupStore.swift in Sources */,
+				20598147CCB82D2535C5C265 /* IOSCredential.swift in Sources */,
+				C251AB692E93A6BA3A6C4A8E /* KeyboardViewController.swift in Sources */,
+				EA8CCC70EBEDB2C2B99FE9D3 /* KeyboardRootView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A640A9C5B9822DFBE51E4714 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				9ADEE615DD3F8EDC67C1753C /* Bailian.swift in Sources */,
+				882044FF861DD0DB45B51192 /* PromptLibrary.swift in Sources */,
+				D326AF18D2EAB7B2583342C4 /* VoiceOptions.swift in Sources */,
+				FD542C3A759755D4B982AB2F /* Dictionary.swift in Sources */,
+				33C92ED00607675837528179 /* History.swift in Sources */,
+				26204916487C384E074E828F /* Diagnostics.swift in Sources */,
+				DAC83684586859BAA9479EBD /* AppGroupStore.swift in Sources */,
+				65F655F052D8CE4E89F172CC /* IOSCredential.swift in Sources */,
+				3266979289F4D3FD89D94EBE /* IOSPreferences.swift in Sources */,
+				DC7B29A9E545B36117C23427 /* ShengluoIOSApp.swift in Sources */,
+				5B65C354B1D444D0F315822D /* IOSRecording.swift in Sources */,
+				6DC052B251923BEF36B84E41 /* IOSVoiceController.swift in Sources */,
+				CF7DF829F695DE21DA9CAA09 /* VoiceHomeView.swift in Sources */,
+				02A25BE593D6AC0931DECFA9 /* HistoryView.swift in Sources */,
+				C608A8EB0DDB927AA4B4F8BC /* DictionaryView.swift in Sources */,
+				E767FE39269EF3CB7D649362 /* IOSSettingsView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		38F7BE5F2C8EBE150AC200D3 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = D1044CDC6F97798CB1C245E2 /* ShengluoKeyboard */;
+			targetProxy = 51215637B31DFCE5DBA3C569 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		2AD78F9125AB369424ABAD0E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = ShengluoKeyboard/ShengluoKeyboard.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				DEVELOPMENT_TEAM = L673JDRQZ4;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ShengluoKeyboard/Info.plist;
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.shengluo.ios.keyboard;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		378C1D89164A5390EC7A07D5 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		4D41C56E3DCC96863FC96FC3 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		5A12E4B93A93D2CA27DB9AEB /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = ShengluoKeyboard/ShengluoKeyboard.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				DEVELOPMENT_TEAM = L673JDRQZ4;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ShengluoKeyboard/Info.plist;
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.shengluo.ios.keyboard;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		682DC2AC954DFD2AC89839E5 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = ShengluoIOS/ShengluoIOS.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				DEVELOPMENT_TEAM = L673JDRQZ4;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ShengluoIOS/Info.plist;
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.shengluo.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		F61983BB6665172068730A72 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = ShengluoIOS/ShengluoIOS.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				DEVELOPMENT_TEAM = L673JDRQZ4;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ShengluoIOS/Info.plist;
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.shengluo.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		291CBA9E42E27DBAB407159E /* Build configuration list for PBXNativeTarget "ShengluoIOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				682DC2AC954DFD2AC89839E5 /* Debug */,
+				F61983BB6665172068730A72 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		9D3CEA55C8FA1177195B857B /* Build configuration list for PBXProject "ShengluoIOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				378C1D89164A5390EC7A07D5 /* Debug */,
+				4D41C56E3DCC96863FC96FC3 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C9316ECFB169E353FBE5C640 /* Build configuration list for PBXNativeTarget "ShengluoKeyboard" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5A12E4B93A93D2CA27DB9AEB /* Debug */,
+				2AD78F9125AB369424ABAD0E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 47BF9674C805E3E458B9FC64 /* Project object */;
+}

@@ -37,8 +37,13 @@ struct HistoryEntry: Codable, Identifiable {
 }
 
 struct HistoryAudio {
+    #if os(macOS)
     var directory: URL = URL.applicationSupportDirectory
         .appendingPathComponent("com.shengluo.mac/audio", isDirectory: true)
+    #else
+    var directory: URL = URL.applicationSupportDirectory
+        .appendingPathComponent("com.shengluo.ios/audio", isDirectory: true)
+    #endif
 
     func save(_ audio: Data, id: UUID) throws -> String {
         let name = id.uuidString + ".wav"

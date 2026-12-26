@@ -22,6 +22,8 @@
 
 ## 构建
 
+### Mac 端
+
 需要带 macOS 15 或更新 SDK 的 Xcode。
 
 ```sh
@@ -29,6 +31,20 @@
 ```
 
 脚本生成签名的 `dist/Shengluo.app`，同时包含 `arm64` 和 `x86_64`。默认使用本机临时签名，可通过 `SHENGLUO_SIGN_IDENTITY` 指定签名身份。
+
+### iPhone 端（iOS 17+）
+
+需要 Xcode 16 或更新版本（含 iOS SDK）。iPhone 工程位于 `ios/ShengluoIOS.xcodeproj`，复用 `Sources/` 中与平台无关的核心代码与 `Resources/Prompts/`。
+
+模拟器编译（无需签名证书）：
+
+```sh
+./Scripts/build-ios.sh
+```
+
+真机运行与语音键盘调试：在 Xcode 中打开 `ios/ShengluoIOS.xcodeproj`，为 `ShengluoIOS` 与 `ShengluoKeyboard` 两个 Target 配置相同的 Apple Developer Team、App Group（`group.com.shengluo.ios`）和 Keychain Sharing 后安装到真机；随后在系统「设置 → 通用 → 键盘 → 键盘 → 添加新键盘…」添加「声落」并开启「允许完全访问」。
+
+在声落的「语音」页手动开启 5 分钟键盘听写会话后，切到备忘录或微信。切换到声落键盘，点「点击说话」或「翻译」开始，再点「停止录音」。转写完成后，文字会填入仍处于原位置的输入框；位置变化时，可点键盘上的「填入」。会话期间 iPhone 会显示麦克风使用指示，待命音频会丢弃。会话到期会停止使用麦克风，也可以从声落首页或键盘提前关闭。
 
 ## 使用
 

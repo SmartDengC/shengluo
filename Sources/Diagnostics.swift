@@ -2,7 +2,15 @@ import Foundation
 import OSLog
 
 enum Diagnostics {
+    #if os(macOS)
     private static let logger = Logger(subsystem: "com.shengluo.mac", category: "runtime")
+    #else
+    private static let logger = Logger(subsystem: "com.shengluo.ios", category: "runtime")
+    #endif
+
+    static func setLogDirectory(_ url: URL?) {
+        Sink.shared.setDirectory(url)
+    }
 
     struct InputTrace {
         let id = String(UUID().uuidString.prefix(8)).lowercased()
@@ -24,12 +32,30 @@ enum Diagnostics {
     private final class Sink: @unchecked Sendable {
         static let shared = Sink()
         private let lock = NSLock()
+        private var overrideDirectory: URL?
+
+        func setDirectory(_ url: URL?) {
+            lock.lock()
+            overrideDirectory = url
+            lock.unlock()
+        }
 
         func write(_ event: String) {
             lock.lock()
             defer { lock.unlock() }
-            let directory = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/Logs/com.shengluo.mac", isDirectory: true)
+            let directory: URL
+            if let overrideDirectory {
+                directory = overrideDirectory
+            } else {
+                #if os(macOS)
+                directory = FileManager.default.homeDirectoryForCurrentUser
+                    .appendingPathComponent("Library/Logs/com.shengluo.mac", isDirectory: true)
+                #else
+                let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+                    ?? FileManager.default.temporaryDirectory
+                directory = base.appendingPathComponent("com.shengluo.ios", isDirectory: true)
+                #endif
+            }
             let file = directory.appendingPathComponent("runtime.log")
             let manager = FileManager.default
             do {
