@@ -26,6 +26,7 @@ enum KeyboardHandoff {
         let action: VoiceAction
         let createdAt: Date
         let expiresAt: Date
+        // Older results omit this field and follow the action's normal insertion rules.
         let requiresManualInsertion: Bool?
 
         init(
@@ -266,6 +267,7 @@ final class AppGroupStore: @unchecked Sendable {
     private enum Keys {
         static let pendingInsertion = "pendingInsertion"
         static let voiceKeepAliveSeconds = "voiceKeepAliveSeconds"
+        static let directKeyboardCaptureEnabled = "directKeyboardCaptureEnabled"
     }
 
     let defaults: UserDefaults
@@ -385,8 +387,8 @@ final class AppGroupStore: @unchecked Sendable {
     }
 
     var directKeyboardCaptureEnabled: Bool {
-        get { defaults.object(forKey: "directKeyboardCaptureEnabled") as? Bool ?? true }
-        set { defaults.set(newValue, forKey: "directKeyboardCaptureEnabled") }
+        get { defaults.object(forKey: Keys.directKeyboardCaptureEnabled) as? Bool ?? false }
+        set { defaults.set(newValue, forKey: Keys.directKeyboardCaptureEnabled) }
     }
 
     func setVoiceKeepAliveDuration(_ duration: VoiceKeepAliveDuration) {

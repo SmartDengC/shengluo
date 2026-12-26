@@ -183,7 +183,10 @@ final class IOSPreferences: ObservableObject {
         if let dict = read(DictionaryTerms.self, "dictionary") {
             dictionary = dict
         }
-        voiceKeepAliveDuration = store.voiceKeepAliveDuration()
+        let storedDuration = store.voiceKeepAliveDuration()
+        if voiceKeepAliveDuration != storedDuration {
+            voiceKeepAliveDuration = storedDuration
+        }
     }
 
     private func persist(_ value: some Encodable, as key: String) {

@@ -62,7 +62,8 @@ final class IOSRecording: NSObject, AVAudioRecorderDelegate {
                   let type = AVAudioSession.InterruptionType(rawValue: raw),
                   type == .began else { return }
             Task { @MainActor [weak self] in
-                self?.onEnd?(false)
+                guard let self, self.file == url else { return }
+                self.onEnd?(false)
             }
         }
 
@@ -149,17 +150,32 @@ final class IOSRecording: NSObject, AVAudioRecorderDelegate {
 final class IOSBackgroundRecording {
     private var engine: AVAudioEngine?
     private var sink: AudioSink?
-    private var ownsAudioSession = false
-    private var interruptionObserver: NSObjectProtocol?
+    private var sessionID: UUID?
+    private var sessionObservers: [NSObjectProtocol] = []
+    private var configurationObserver: NSObjectProtocol?
+    private var hardwareInputFormat: AVAudioFormat?
+    private var configurationChanged = false
     var onInterruption: (() -> Void)?
+    var onConfigurationChange: (() -> Void)?
 
     var isRunning: Bool { engine?.isRunning == true }
 
+    var needsRecovery: Bool {
+        guard let engine, engine.isRunning else { return true }
+        return configurationChanged || engine.inputNode.inputFormat(forBus: 0) != hardwareInputFormat
+    }
+
     func arm() throws {
+        if sessionID != nil {
+            if needsRecovery { try rebuildEngine() }
+            return
+        }
+
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .measurement, options: [.mixWithOthers, .allowBluetooth])
         try session.setActive(true)
-        ownsAudioSession = true
+        let id = UUID()
+        sessionID = id
         do {
             try startEngine()
         } catch {
@@ -167,24 +183,42 @@ final class IOSBackgroundRecording {
             throw error
         }
 
-        interruptionObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.interruptionNotification, object: session, queue: .main
-        ) { [weak self] event in
-            guard event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt ==
-                AVAudioSession.InterruptionType.began.rawValue else { return }
-            Task { @MainActor [weak self] in self?.onInterruption?() }
-        }
+        let center = NotificationCenter.default
+        sessionObservers = [
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: nil) { [weak self] event in
+                guard event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt ==
+                    AVAudioSession.InterruptionType.began.rawValue else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, self.sessionID == id else { return }
+                    self.onInterruption?()
+                }
+            },
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: nil) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.sessionID == id, self.needsRecovery else { return }
+                    self.onConfigurationChange?()
+                }
+            }
+        ]
+    }
+
+    func rebuildEngine() throws {
+        guard sessionID != nil else { throw VoiceError.recording }
+        releaseEngine()
+        try startEngine()
     }
 
     private func startEngine() throws {
         let engine = AVAudioEngine()
         let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard let sink = AudioSink(inputFormat: format) else { throw VoiceError.recording }
+        let hardwareFormat = input.inputFormat(forBus: 0)
+        guard hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0,
+              let sink = AudioSink(inputFormat: input.outputFormat(forBus: 0)) else { throw VoiceError.recording }
         self.engine = engine
         self.sink = sink
-        // AVAudioEngine invokes this callback off the main actor.
-        input.installTap(onBus: 0, bufferSize: 2048, format: format) { @Sendable buffer, time in
+        hardwareInputFormat = hardwareFormat
+        // Use the bus's current format and reject incompatible buffers in the converter.
+        input.installTap(onBus: 0, bufferSize: 2048, format: nil) { @Sendable buffer, time in
             sink.append(buffer, at: time)
         }
         do {
@@ -194,11 +228,22 @@ final class IOSBackgroundRecording {
             releaseEngine()
             throw error
         }
+
+        configurationObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self, weak engine] _ in
+            // The engine may only be released after the framework's notification callback returns.
+            Task { @MainActor [weak self, weak engine] in
+                guard let self, let engine, self.engine === engine else { return }
+                self.configurationChanged = true
+                self.onConfigurationChange?()
+            }
+        }
     }
 
     func begin() throws {
-        guard let sink, isRunning else { throw VoiceError.recording }
-        sink.begin()
+        guard let sink, !needsRecovery else { throw VoiceError.recording }
+        sink.begin(at: mach_absolute_time())
     }
 
     func discardPending() {
@@ -211,23 +256,31 @@ final class IOSBackgroundRecording {
     }
 
     func stop() {
-        if let interruptionObserver {
-            NotificationCenter.default.removeObserver(interruptionObserver)
-            self.interruptionObserver = nil
+        let wasArmed = sessionID != nil
+        sessionID = nil
+        for observer in sessionObservers {
+            NotificationCenter.default.removeObserver(observer)
         }
+        sessionObservers.removeAll()
         releaseEngine()
-        guard ownsAudioSession else { return }
-        ownsAudioSession = false
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        if wasArmed {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     private func releaseEngine() {
+        if let configurationObserver {
+            NotificationCenter.default.removeObserver(configurationObserver)
+            self.configurationObserver = nil
+        }
+        configurationChanged = false
+        hardwareInputFormat = nil
         guard let engine else { return }
-        sink?.discard()
-        if sink != nil { engine.inputNode.removeTap(onBus: 0) }
-        engine.stop()
         self.engine = nil
+        sink?.discard()
         sink = nil
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
     }
 
     // The audio thread retains a buffer only while a keyboard request is recording.
@@ -238,6 +291,7 @@ final class IOSBackgroundRecording {
         private let converter: AVAudioConverter
         private let scale: Double
         private var pcm: Data?
+        private var startedAt: UInt64 = 0
         private var conversionFailed = false
         private var lastSampleEnd: TimeInterval?
 
@@ -250,8 +304,9 @@ final class IOSBackgroundRecording {
             scale = format.sampleRate / inputFormat.sampleRate
         }
 
-        func begin() {
+        func begin(at hostTime: UInt64) {
             lock.withLock {
+                startedAt = hostTime
                 converter.reset()
                 conversionFailed = false
                 lastSampleEnd = nil
@@ -260,8 +315,14 @@ final class IOSBackgroundRecording {
         }
 
         func append(_ input: AVAudioPCMBuffer, at time: AVAudioTime) {
+            let hostTime = time.isHostTimeValid ? time.hostTime : mach_absolute_time()
             lock.withLock {
-                guard let count = pcm?.count, count < Self.maximumBytes, !conversionFailed else { return }
+                guard let count = pcm?.count, count < Self.maximumBytes, !conversionFailed,
+                      hostTime >= startedAt else { return }
+                guard input.format == converter.inputFormat else {
+                    conversionFailed = true
+                    return
+                }
                 let frames = AVAudioFrameCount(ceil(Double(input.frameLength) * scale) + 16)
                 guard let output = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: frames) else {
                     conversionFailed = true
@@ -284,7 +345,7 @@ final class IOSBackgroundRecording {
                 let byteCount = min(Int(output.frameLength) * 2, Self.maximumBytes - count)
                 guard byteCount > 0 else { return }
                 pcm?.append(UnsafeRawPointer(samples).assumingMemoryBound(to: UInt8.self), count: byteCount)
-                let start = AVAudioTime.seconds(forHostTime: time.isHostTimeValid ? time.hostTime : mach_absolute_time())
+                let start = AVAudioTime.seconds(forHostTime: hostTime)
                 lastSampleEnd = start + Double(byteCount / 2) / Double(Self.sampleRate)
             }
         }
