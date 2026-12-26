@@ -65,6 +65,7 @@ struct KeyboardRootView: View {
 
     @ObservedObject var model: KeyboardViewModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var voiceMode: VoiceMode = .dictate
     @State private var isShifted = false
@@ -81,9 +82,10 @@ struct KeyboardRootView: View {
     @State private var pillFrames: [TranslationLanguage: CGRect] = [:]
     @State private var longPressTask: Task<Void, Never>?
 
-    let onDictate: () -> Void
-    let onTranslate: () -> Void
-    let onEndSession: () -> Void
+    let onDictate: () async -> URL?
+    let onTranslate: () async -> URL?
+    let onShutdownKeepAlive: () -> Void
+    let onLaunchFailed: (UUID) -> Void
     let onInsertPending: () -> Void
     let onUndoLast: () -> Void
     let onBackspace: () -> Void
@@ -94,9 +96,10 @@ struct KeyboardRootView: View {
 
     init(
         model: KeyboardViewModel,
-        onDictate: @escaping () -> Void,
-        onTranslate: @escaping () -> Void,
-        onEndSession: @escaping () -> Void,
+        onDictate: @escaping () async -> URL?,
+        onTranslate: @escaping () async -> URL?,
+        onShutdownKeepAlive: @escaping () -> Void,
+        onLaunchFailed: @escaping (UUID) -> Void,
         onInsertPending: @escaping () -> Void,
         onUndoLast: @escaping () -> Void,
         onBackspace: @escaping () -> Void,
@@ -110,7 +113,8 @@ struct KeyboardRootView: View {
         self.model = model
         self.onDictate = onDictate
         self.onTranslate = onTranslate
-        self.onEndSession = onEndSession
+        self.onShutdownKeepAlive = onShutdownKeepAlive
+        self.onLaunchFailed = onLaunchFailed
         self.onInsertPending = onInsertPending
         self.onUndoLast = onUndoLast
         self.onBackspace = onBackspace
@@ -353,14 +357,14 @@ struct KeyboardRootView: View {
         }
         switch model.voiceState {
         case .idle:
-            if !model.sessionAvailable {
-                return "点击麦克风，打开声落并开启键盘听写"
+            if model.isKeepAliveActive {
+                return voiceMode == .translate ? "已保活 · 点击直接译为\(model.selectedLanguage.title)" : "语音已保活 · 点击直接说话"
             }
             return voiceMode == .translate ? "点击说话 · 译为\(model.selectedLanguage.title)" : "点击转文字 · 长按选翻译语言"
         case .starting:
             return "正在准备"
         case .recording:
-            return "停止录音"
+            return "请说话 · 再点停止"
         case .processing:
             return "正在转写"
         }
@@ -369,22 +373,34 @@ struct KeyboardRootView: View {
     private var centerHero: some View {
         VStack(spacing: 12) {
             if model.hasFullAccess {
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
+                    if model.voiceState == .idle && model.isKeepAliveActive && model.voiceNotice == nil {
+                        Circle()
+                            .fill(Color.green)
+                            .frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
+                    }
                     Text(statusText)
-                        .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
-
-                    if model.sessionAvailable && model.voiceState == .idle {
-                        Button("关闭会话", action: onEndSession)
+                    if model.voiceState == .idle && model.isKeepAliveActive {
+                        Button("断开") { onShutdownKeepAlive() }
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(primarySurface, in: Capsule())
+                            .overlay { Capsule().strokeBorder(hairline) }
                             .buttonStyle(.plain)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(accent)
+                            .fixedSize()
+                            .accessibilityLabel("关闭后台语音保活")
                     }
                 }
-                .frame(minHeight: 18)
+                .font(.caption.weight(.medium))
+                .frame(minHeight: 24)
                 .opacity(isLanguagePickerVisible ? 0 : 1)
+                .allowsHitTesting(!isLanguagePickerVisible)
             }
 
             ZStack {
@@ -395,33 +411,27 @@ struct KeyboardRootView: View {
                 }
                 .opacity(isLanguagePickerVisible ? 0 : 1)
 
-                if model.hasFullAccess && !model.sessionAvailable && model.voiceState == .idle {
-                    Link(destination: KeyboardHandoff.startKeyboardSessionURL) { micFace }
-                        .buttonStyle(KeyboardPressStyle())
-                        .accessibilityLabel("打开声落并开启键盘听写")
-                } else {
-                    micFace
-                        .opacity(isLanguagePickerVisible ? 0 : 1)
-                        .background {
-                            GeometryReader { geometry in
-                                Color.clear.preference(
-                                    key: MicFrameKey.self,
-                                    value: geometry.frame(in: .named("keyboardSurface"))
-                                )
-                            }
+                micFace
+                    .opacity(isLanguagePickerVisible ? 0 : 1)
+                    .background {
+                        GeometryReader { geometry in
+                            Color.clear.preference(
+                                key: MicFrameKey.self,
+                                value: geometry.frame(in: .named("keyboardSurface"))
+                            )
                         }
-                        .scaleEffect(isPressingMic && !isLanguagePickerVisible ? 0.94 : 1)
-                        .opacity(model.hasFullAccess ? (isPressingMic && !isLanguagePickerVisible ? 0.88 : 1) : 0.45)
-                        .contentShape(Capsule())
-                        .gesture(micGesture)
-                        .allowsHitTesting(model.acceptsMicDrag)
-                        .onDisappear { resetMicGesture() }
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityLabel(voiceButtonAccessibilityLabel)
-                        .accessibilityHint(model.voiceState == .idle ? "轻点开始说话，长按并上滑到目标语言进行翻译" : "")
-                        .accessibilityAction { handlePrimaryVoiceTap() }
-                }
+                    }
+                    .scaleEffect(isPressingMic && !isLanguagePickerVisible ? 0.94 : 1)
+                    .opacity(model.hasFullAccess ? (isPressingMic && !isLanguagePickerVisible ? 0.88 : 1) : 0.45)
+                    .contentShape(Capsule())
+                    .gesture(micGesture)
+                    .allowsHitTesting(model.acceptsMicDrag)
+                    .onDisappear { resetMicGesture() }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityLabel(voiceButtonAccessibilityLabel)
+                    .accessibilityHint(model.voiceState == .idle ? "轻点开始说话，长按并上滑到目标语言进行翻译" : "")
+                    .accessibilityAction { handlePrimaryVoiceTap() }
             }
         }
         .padding(.top, 2)
@@ -457,9 +467,18 @@ struct KeyboardRootView: View {
     private func handlePrimaryVoiceTap() {
         guard model.hasFullAccess, model.voiceState != .starting, model.voiceState != .processing else { return }
         if model.voiceState == .recording || voiceMode == .dictate {
-            onDictate()
+            openVoiceRequest(onDictate)
         } else {
-            onTranslate()
+            openVoiceRequest(onTranslate)
+        }
+    }
+
+    private func openVoiceRequest(_ makeURL: @escaping () async -> URL?) {
+        Task { @MainActor in
+            guard let url = await makeURL(), let id = KeyboardHandoff.keyboardRecordingID(from: url) else { return }
+            openURL(url) { accepted in
+                if !accepted { onLaunchFailed(id) }
+            }
         }
     }
 
@@ -518,7 +537,7 @@ struct KeyboardRootView: View {
                         model.selectLanguage(chosenLanguage)
                         voiceMode = .translate
                         triggerImpactHaptic()
-                        onTranslate()
+                        openVoiceRequest(onTranslate)
                     }
                 } else if let nextPage = keyboardPage.pageAfterSwipe(value.translation) {
                     model.keyboardPage = nextPage

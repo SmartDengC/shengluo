@@ -1,0 +1,14 @@
+{
+  "originHash" : "bef93db7c8c6acdc74bf4f9ab4b97c002ffe8eba438fb1fb03d074e640650ea2",
+  "pins" : [
+    {
+      "identity" : "keyboardhostbundleid",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/Muskupecli/KeyboardHostBundleID.git",
+      "state" : {
+        "revision" : "f1106dd9f1f09e01c9c28e10e2882990bb14acdc"
+      }
+    }
+  ],
+  "version" : 3
+}

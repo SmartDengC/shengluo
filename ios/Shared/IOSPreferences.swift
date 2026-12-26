@@ -6,6 +6,12 @@ final class IOSPreferences: ObservableObject {
     @Published var smartDictation: Bool { didSet { defaults.set(smartDictation, forKey: "smartDictation") } }
     @Published var hapticsEnabled: Bool { didSet { defaults.set(hapticsEnabled, forKey: "hapticsEnabled") } }
     @Published var autoInsertFromKeyboard: Bool { didSet { defaults.set(autoInsertFromKeyboard, forKey: "autoInsertFromKeyboard") } }
+    @Published var voiceKeepAliveDuration: VoiceKeepAliveDuration {
+        didSet { store.setVoiceKeepAliveDuration(voiceKeepAliveDuration) }
+    }
+    @Published var directKeyboardCaptureEnabled: Bool {
+        didSet { store.directKeyboardCaptureEnabled = directKeyboardCaptureEnabled }
+    }
     @Published var sourceLanguage: TranslationLanguage? { didSet { persist(sourceLanguage, as: "sourceLanguage") } }
     @Published var styleDescription: String { didSet { defaults.set(styleDescription, forKey: "styleDescription") } }
     @Published var languageVariants: [String: String] { didSet { persist(languageVariants, as: "languageVariants") } }
@@ -47,6 +53,8 @@ final class IOSPreferences: ObservableObject {
         smartDictation = storage.object(forKey: "smartDictation") as? Bool ?? true
         hapticsEnabled = storage.object(forKey: "hapticsEnabled") as? Bool ?? true
         autoInsertFromKeyboard = storage.object(forKey: "autoInsertFromKeyboard") as? Bool ?? true
+        voiceKeepAliveDuration = store.voiceKeepAliveDuration()
+        directKeyboardCaptureEnabled = store.directKeyboardCaptureEnabled
         sourceLanguage = read(TranslationLanguage.self, "sourceLanguage")
         styleDescription = storage.string(forKey: "styleDescription") ?? ""
         languageVariants = read([String: String].self, "languageVariants") ?? [:]
@@ -174,6 +182,10 @@ final class IOSPreferences: ObservableObject {
         }
         if let dict = read(DictionaryTerms.self, "dictionary") {
             dictionary = dict
+        }
+        let storedDuration = store.voiceKeepAliveDuration()
+        if voiceKeepAliveDuration != storedDuration {
+            voiceKeepAliveDuration = storedDuration
         }
     }
 
