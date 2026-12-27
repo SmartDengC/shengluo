@@ -19,7 +19,7 @@ struct SettingsView: View {
                 .tabItem { Label("快捷键", systemImage: "keyboard") }
             DictionarySettings(settings: settings)
                 .tabItem { Label("词典", systemImage: "book.closed") }
-            HistorySettings(controller: controller, settings: settings)
+            HistorySettings(controller: controller, settings: settings, playback: controller.historyPlayback)
                 .tabItem { Label("历史", systemImage: "clock") }
         }
         .padding(.horizontal, 12)
@@ -561,9 +561,12 @@ private struct DictionarySettings: View {
 private struct HistorySettings: View {
     @ObservedObject var controller: VoiceController
     @ObservedObject var settings: Preferences
+    @ObservedObject var playback: HistoryTranslationPlayback
     @State private var copied: UUID?
     @State private var message = ""
     @State private var messageTone: StatusBadge.Tone = .neutral
+    @State private var optimizeSession: HistoryOptimizeSession?
+    @StateObject private var optimizePlayback = HistoryTranslationPlayback()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -619,7 +622,43 @@ private struct HistorySettings: View {
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                     Spacer()
-                                    if let url = settings.audio.location(for: entry) {
+                                    let isPlaying = playback.entryID == entry.id
+                                    let audioURL = settings.audio.location(for: entry)
+                                    let hasText = !entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    Button {
+                                        playback.toggle(entry, fallback: settings.language, audioURL: audioURL) {
+                                            try controller.client()
+                                        }
+                                    } label: {
+                                        Label(isPlaying ? (playback.isPreparing ? "生成中" : "停止") : "播放",
+                                              systemImage: isPlaying
+                                                ? (playback.isPreparing ? "ellipsis" : "stop.fill")
+                                                : "speaker.wave.2")
+                                    }
+                                    .help(isPlaying ? "停止播放" : (audioURL != nil ? "播放原始录音" : "用百炼语音朗读内容"))
+                                    .disabled(controller.activeAction != nil || (audioURL == nil && !hasText))
+                                    Button {
+                                        playback.stop()
+                                        optimizePlayback.stop()
+                                        optimizeSession?.cancel()
+                                        let session = HistoryOptimizeSession(
+                                            entry: entry,
+                                            originalLanguage: HistoryTranslationPlayback.language(
+                                                for: entry, fallback: settings.language
+                                            ),
+                                            style: settings.textStyle(for: nil),
+                                            terms: settings.dictionary.all
+                                        ) {
+                                            try controller.client()
+                                        }
+                                        session.start()
+                                        optimizeSession = session
+                                    } label: {
+                                        Label("优化", systemImage: "sparkles")
+                                    }
+                                    .help("优化口述结果并给出用词说明")
+                                    .disabled(controller.activeAction != nil || !hasText)
+                                    if let url = audioURL {
                                         Button {
                                             controller.retryHistory(entry)
                                         } label: {
@@ -688,7 +727,11 @@ private struct HistorySettings: View {
                 }
             }
 
-            if !message.isEmpty {
+            if let error = playback.error {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(StatusBadge.Tone.error.color)
+            } else if !message.isEmpty {
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(messageTone == .neutral ? Color.secondary : messageTone.color)
@@ -696,6 +739,27 @@ private struct HistorySettings: View {
         }
         .padding(16)
         .onAppear { settings.pruneHistory() }
+        .onDisappear {
+            playback.stop()
+            optimizePlayback.stop()
+            optimizeSession?.cancel()
+        }
+        .onChange(of: settings.history.contains { $0.id == playback.entryID }) { _, exists in
+            if !exists, playback.entryID != nil { playback.stop() }
+        }
+        .sheet(item: $optimizeSession) { session in
+            HistoryOptimizeSheet(
+                session: session,
+                settings: settings,
+                playback: optimizePlayback,
+                client: { try controller.client() },
+                onClose: {
+                    optimizePlayback.stop()
+                    session.cancel()
+                    optimizeSession = nil
+                }
+            )
+        }
     }
 
     private func export(_ audio: URL, entry: HistoryEntry) {

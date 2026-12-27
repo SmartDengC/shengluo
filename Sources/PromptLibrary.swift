@@ -2,7 +2,7 @@ import Foundation
 
 struct PromptLibrary: Sendable {
     enum Template: String, CaseIterable {
-        case polish, translate, rewrite, ask
+        case polish, translate, rewrite, ask, optimize, lookup
         case readSelection = "read-selection"
     }
 
@@ -29,9 +29,13 @@ struct PromptLibrary: Sendable {
         }
     }
 
-    func render(_ template: Template, style: TextStyle, target: TranslationLanguage? = nil) -> String {
+    func render(_ template: Template, style: TextStyle, target: TranslationLanguage? = nil,
+                goal: String? = nil) -> String {
         var prompt = templates[template] ?? ""
-        if let target {
+        if let goal {
+            prompt = prompt.replacingOccurrences(of: "{{target}}", with: goal)
+            prompt += "\n中文采用\(style.chinese)，英文采用\(style.english)。"
+        } else if let target {
             prompt = prompt.replacingOccurrences(of: "{{target}}", with: style.target(target))
         } else {
             prompt += "\n保留原语言时，中文采用\(style.chinese)，英文采用\(style.english)。"

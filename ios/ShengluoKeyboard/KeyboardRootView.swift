@@ -93,6 +93,7 @@ struct KeyboardRootView: View {
     let onReturn: () -> Void
     let onInsertText: (String) -> Void
     let onNextKeyboard: () -> Void
+    let onOpenApp: () -> Bool
 
     init(
         model: KeyboardViewModel,
@@ -107,6 +108,7 @@ struct KeyboardRootView: View {
         onReturn: @escaping () -> Void,
         onInsertText: @escaping (String) -> Void,
         onNextKeyboard: @escaping () -> Void,
+        onOpenApp: @escaping () -> Bool,
         initialLanguagePickerVisible: Bool = false,
         initialHoveredLanguage: TranslationLanguage? = nil
     ) {
@@ -122,6 +124,7 @@ struct KeyboardRootView: View {
         self.onReturn = onReturn
         self.onInsertText = onInsertText
         self.onNextKeyboard = onNextKeyboard
+        self.onOpenApp = onOpenApp
         _isLanguagePickerVisible = State(initialValue: initialLanguagePickerVisible)
         _hoveredLanguage = State(initialValue: initialHoveredLanguage)
     }
@@ -234,16 +237,21 @@ struct KeyboardRootView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "waveform")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(accent)
-                    .accessibilityHidden(true)
+            Button(action: openContainingApp) {
+                HStack(spacing: 6) {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(accent)
+                        .accessibilityHidden(true)
 
-                Text("声落")
-                    .font(.headline.weight(.bold))
-                    .foregroundStyle(.primary)
+                    Text("声落")
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(.primary)
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("打开声落")
 
             Spacer(minLength: 4)
 
@@ -478,6 +486,15 @@ struct KeyboardRootView: View {
             guard let url = await makeURL(), let id = KeyboardHandoff.keyboardRecordingID(from: url) else { return }
             openURL(url) { accepted in
                 if !accepted { onLaunchFailed(id) }
+            }
+        }
+    }
+
+    private func openContainingApp() {
+        if onOpenApp() { return }
+        openURL(KeyboardHandoff.openAppURL) { accepted in
+            if !accepted {
+                model.voiceNotice = "未能打开声落，请重试。"
             }
         }
     }

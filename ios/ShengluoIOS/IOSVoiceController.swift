@@ -21,6 +21,7 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
         let searchURL: URL?
         let savedForKeyboard: Bool
         let speechLanguage: String?
+        var lookup: TextLookup? = nil
     }
 
     struct ErrorItem: Equatable {
@@ -32,6 +33,7 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
     @Published var selectedAction: VoiceAction = .dictate
     @Published var rewriteInput: String = ""
     @Published var rewriteReadOnly: Bool = false
+    @Published var translateInput: String = ""
     @Published private(set) var phase: Phase = .idle {
         didSet {
             stopTranslationPlayback()
@@ -77,6 +79,7 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
     private var lastRequest: VoiceRequest?
     private var lastAudio: Data?
     private var lastTranscript: String?
+    private var lastUsedTextLookup = false
 
     init(settings: IOSPreferences = IOSPreferences()) {
         self.settings = settings
@@ -150,6 +153,7 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
             stopAndProcess()
             return
         }
+        lastUsedTextLookup = false
         let action = selectedAction
         let smart = action == .dictate && smartDictation
         let apiKey = (try? IOSCredential.read()) ?? ""
@@ -638,10 +642,78 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
 
     func retryLast() {
         guard let request = lastRequest else { return }
+        if lastUsedTextLookup, let text = lastTranscript {
+            translateTypedText(text)
+            return
+        }
         if let transcript = lastTranscript {
             runPipeline(audio: lastAudio, request: request, existingTranscript: transcript)
         } else if let audio = lastAudio {
             runPipeline(audio: audio, request: request, existingTranscript: nil)
+        }
+    }
+
+    func translateTypedText(_ raw: String? = nil) {
+        let text = (raw ?? translateInput).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, canToggleRecording else { return }
+        stopTranslationPlayback()
+        let apiKey = (try? IOSCredential.read()) ?? ""
+        guard !settings.workspace.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !apiKey.isEmpty else {
+            phase = .error(ErrorItem(
+                message: VoiceError.setup.localizedDescription, rawTranscript: text, canRetry: true
+            ))
+            return
+        }
+        guard text.count <= 4_000 else {
+            phase = .error(ErrorItem(message: "文字过长，请缩短后再翻译。", rawTranscript: text, canRetry: false))
+            return
+        }
+        let request = VoiceRequest(
+            action: .translate,
+            smart: false,
+            language: settings.language,
+            languageHint: settings.sourceLanguage,
+            style: settings.textStyle(),
+            selection: text,
+            readOnly: false
+        )
+        lastRequest = request
+        lastAudio = nil
+        lastTranscript = text
+        lastUsedTextLookup = true
+        translateInput = text
+        operation?.cancel()
+        phase = .processing(action: .translate)
+        operation = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let client = try self.client()
+                let lookup = try await client.lookup(
+                    text, to: request.language, style: request.style, terms: settings.dictionary.all
+                )
+                try Task.checkCancellation()
+                let output = lookup.historyText
+                settings.record(output, request: request, audio: nil)
+                haptic(.success)
+                phase = .result(ResultItem(
+                    action: .translate,
+                    text: output,
+                    rawTranscript: text,
+                    detail: "翻译至\(request.style.target(request.language))",
+                    searchURL: nil,
+                    savedForKeyboard: false,
+                    speechLanguage: request.translationSpeechLanguage,
+                    lookup: lookup
+                ))
+            } catch is CancellationError {
+                phase = .idle
+            } catch {
+                haptic(.error)
+                phase = .error(ErrorItem(
+                    message: error.localizedDescription, rawTranscript: text, canRetry: true
+                ))
+            }
         }
     }
 
@@ -823,6 +895,10 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
         }
     }
 
+    func client() throws -> Bailian {
+        try makeClient()
+    }
+
     private func makeClient() throws -> Bailian {
         let workspace = settings.workspace.trimmingCharacters(in: .whitespacesAndNewlines)
         let apiKey = (try? IOSCredential.read()) ?? ""
@@ -860,21 +936,6 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         case .error:
             UINotificationFeedbackGenerator().notificationOccurred(.error)
-        }
-    }
-}
-
-private extension VoiceRequest {
-    var translationSpeechLanguage: String? {
-        guard action == .translate else { return nil }
-        switch language {
-        case .english: return style.english == "英式英语" ? "en-GB" : "en-US"
-        case .chinese: return style.chinese == "繁體中文" ? "zh-TW" : "zh-CN"
-        case .japanese: return "ja-JP"
-        case .korean: return "ko-KR"
-        case .french: return "fr-FR"
-        case .german: return "de-DE"
-        case .spanish: return "es-ES"
         }
     }
 }

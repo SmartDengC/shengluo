@@ -128,7 +128,8 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
             onSpace: { [weak self] in self?.textDocumentProxy.insertText(" ") },
             onReturn: { [weak self] in self?.textDocumentProxy.insertText("\n") },
             onInsertText: { [weak self] text in self?.insertKey(text) },
-            onNextKeyboard: { [weak self] in self?.handleSwitchToNextKeyboard() }
+            onNextKeyboard: { [weak self] in self?.handleSwitchToNextKeyboard() },
+            onOpenApp: { [weak self] in self?.openContainingApp() ?? false }
         )
         let hosting = UIHostingController(rootView: rootView)
         hosting.sizingOptions = .intrinsicContentSize
@@ -475,6 +476,24 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
         guard request?.id == id, viewModel.voiceState == .starting, !sentStart else { return }
         finishVoice(id: id)
         viewModel.voiceNotice = "未能打开声落，请重试。"
+    }
+
+    @discardableResult
+    private func openContainingApp() -> Bool {
+        openURLFromResponderChain(KeyboardHandoff.openAppURL)
+    }
+
+    @discardableResult
+    private func openURLFromResponderChain(_ url: URL) -> Bool {
+        var responder: UIResponder? = self
+        while let current = responder {
+            if let application = current as? UIApplication {
+                application.open(url, options: [:], completionHandler: nil)
+                return true
+            }
+            responder = current.next
+        }
+        return false
     }
 
     private func send(_ kind: InPlaceVoice.Command.Kind, for launch: InPlaceVoice.Launch) throws {

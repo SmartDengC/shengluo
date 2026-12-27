@@ -71,6 +71,19 @@ struct VoiceRequest: Codable, Sendable {
     let style: TextStyle
     let selection: String?
     let readOnly: Bool
+
+    var translationSpeechLanguage: String? {
+        guard action == .translate else { return nil }
+        switch language {
+        case .english: return style.english == "英式英语" ? "en-GB" : "en-US"
+        case .chinese: return style.chinese == "繁體中文" ? "zh-TW" : "zh-CN"
+        case .japanese: return "ja-JP"
+        case .korean: return "ko-KR"
+        case .french: return "fr-FR"
+        case .german: return "de-DE"
+        case .spanish: return "es-ES"
+        }
+    }
 }
 
 enum VoiceSearch {

@@ -161,6 +161,7 @@ final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window === settingsWindow else { return }
+        controller.historyPlayback.stop()
         NSApp.setActivationPolicy(.accessory)
     }
 

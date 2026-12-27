@@ -14,6 +14,11 @@ final class BailianTests: XCTestCase {
         XCTAssertFalse(translation.contains("{{target}}"))
         XCTAssertTrue(library.render(.polish, style: style).contains("繁體中文"))
         XCTAssertTrue(library.render(.readSelection, style: style).contains("只读资料"))
+        let lookup = library.render(.lookup, style: style, target: .chinese)
+        XCTAssertTrue(lookup.contains("繁體中文"))
+        XCTAssertTrue(lookup.contains("正式"))
+        XCTAssertFalse(lookup.contains("{{target}}"))
+        XCTAssertTrue(library.render(.translate, style: style, target: .english).contains("只输出译文"))
     }
 
     func testASRLanguageAndDictionaryAfterRateLimit() async throws {
@@ -65,6 +70,214 @@ final class BailianTests: XCTestCase {
         }
     }
 
+    func testSpeechSynthesizeDownloadsWavAndSelectsVoice() async throws {
+        let stub = Stub(statuses: [429, 200, 200], bodies: [
+            Data(#"{"output":{"audio":{"url":"https://cdn.example/output.wav"},"finish_reason":"stop"}}"#.utf8),
+            Data(#"{"output":{"audio":{"url":"https://cdn.example/output.wav"},"finish_reason":"stop"}}"#.utf8),
+            Data([0x52, 0x49, 0x46, 0x46])
+        ])
+        let client = try Bailian(workspace: "workspace", apiKey: "test-key", rateLimitDelay: .zero, log: { _ in },
+                                 transport: { try await stub.respond(to: $0) },
+                                 download: { try await stub.respond(to: $0) })
+        let audio = try await client.synthesize("Encountered this issue.", language: "en-GB")
+        XCTAssertEqual(audio, Data([0x52, 0x49, 0x46, 0x46]))
+        let requests = await stub.requests
+        XCTAssertEqual(requests.count, 3)
+        XCTAssertEqual(requests[0].url, requests[1].url)
+        XCTAssertEqual(requests[0].url?.path, "/api/v1/services/audio/tts/SpeechSynthesizer")
+        XCTAssertEqual(requests[0].httpBody, requests[1].httpBody)
+        let body = try payload(requests[0])
+        XCTAssertEqual(body["model"] as? String, Bailian.speechModel)
+        let input = try XCTUnwrap(body["input"] as? [String: Any])
+        XCTAssertEqual(input["text"] as? String, "Encountered this issue.")
+        XCTAssertEqual(input["voice"] as? String, "Emily_v3.1")
+        XCTAssertEqual(input["format"] as? String, "wav")
+        XCTAssertNil(input["language_hints"])
+        XCTAssertEqual(requests[0].value(forHTTPHeaderField: "X-DashScope-SSE"), "enable")
+        XCTAssertEqual(requests[2].url, URL(string: "https://cdn.example/output.wav"))
+        XCTAssertEqual(requests[2].httpMethod, "GET")
+        XCTAssertNil(requests[2].value(forHTTPHeaderField: "Authorization"))
+    }
+
+    func testSpeechSynthesizeRewritesHTTPAudioURLAndUsesSSEChunks() async throws {
+        let httpStub = Stub(statuses: [200, 200], bodies: [
+            Data(#"{"output":{"audio":{"url":"http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/a.wav"},"finish_reason":"stop"}}"#.utf8),
+            Data([9, 8, 7])
+        ])
+        let httpClient = try Bailian(workspace: "workspace", apiKey: "test-key", log: { _ in },
+                                     transport: { try await httpStub.respond(to: $0) },
+                                     download: { try await httpStub.respond(to: $0) })
+        let rewritten = try await httpClient.synthesize("你好", language: "zh-CN")
+        XCTAssertEqual(rewritten, Data([9, 8, 7]))
+        let httpRequests = await httpStub.requests
+        XCTAssertEqual(httpRequests[1].url,
+                       URL(string: "https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/a.wav"))
+
+        let sse = Data("""
+        event:result
+        data:{"output":{"type":"sentence-synthesis","audio":{"data":"UklGRg=="}}}
+
+        event:result
+        data:{"output":{"audio":{"url":"https://cdn.example/skip.wav"},"finish_reason":"stop"}}
+        """.utf8)
+        let sseStub = Stub(statuses: [200], bodies: [sse])
+        let sseClient = try Bailian(workspace: "workspace", apiKey: "test-key", log: { _ in },
+                                    transport: { try await sseStub.respond(to: $0) },
+                                    download: { try await sseStub.respond(to: $0) })
+        let streamed = try await sseClient.synthesize("你好", language: "zh-CN")
+        XCTAssertEqual(streamed, Data("RIFF".utf8))
+        let sseRequests = await sseStub.requests
+        XCTAssertEqual(sseRequests.count, 1)
+        XCTAssertEqual(Bailian.secureDownloadURL(URL(string: "http://cdn.example/a.wav")!),
+                       URL(string: "https://cdn.example/a.wav"))
+    }
+
+    func testSpeechSynthesizeAddsLanguageHintForJapanese() async throws {
+        let stub = Stub(statuses: [200, 200], bodies: [
+            Data(#"{"output":{"audio":{"url":"https://cdn.example/ja.wav"},"finish_reason":"stop"}}"#.utf8),
+            Data([1, 2, 3])
+        ])
+        let client = try Bailian(workspace: "dashscope.aliyuncs.com", apiKey: "test-key", log: { _ in },
+                                 transport: { try await stub.respond(to: $0) },
+                                 download: { try await stub.respond(to: $0) })
+        _ = try await client.synthesize("こんにちは", language: "ja-JP")
+        let requests = await stub.requests
+        XCTAssertEqual(requests[0].url?.host, "dashscope.aliyuncs.com")
+        let input = try XCTUnwrap(payload(requests[0])["input"] as? [String: Any])
+        XCTAssertEqual(input["voice"] as? String, "longanfengyue_v3.1")
+        XCTAssertEqual(input["language_hints"] as? [String], ["ja"])
+    }
+
+    func testOptimizePromptRendersDistinctGoalsWithoutPlaceholder() throws {
+        let library = try PromptLibrary()
+        let style = TextStyle(tone: .formal, description: "保留代码名称", chinese: "繁體中文", english: "英式英语")
+        let original = library.render(.optimize, style: style, goal: HistoryOptimizeTarget.original.goal(style: style))
+        let chinese = library.render(.optimize, style: style, goal: HistoryOptimizeTarget.chinese.goal(style: style))
+        let english = library.render(.optimize, style: style, goal: HistoryOptimizeTarget.english.goal(style: style))
+        XCTAssertFalse(original.contains("{{target}}"))
+        XCTAssertFalse(chinese.contains("{{target}}"))
+        XCTAssertFalse(english.contains("{{target}}"))
+        XCTAssertTrue(original.contains("不要翻译成其他语言"))
+        XCTAssertTrue(original.contains("繁體中文"))
+        XCTAssertTrue(original.contains("英式英语"))
+        XCTAssertTrue(original.contains("正式"))
+        XCTAssertTrue(original.contains("保留代码名称"))
+        XCTAssertTrue(chinese.contains("繁體中文"))
+        XCTAssertTrue(english.contains("英式英语"))
+        XCTAssertNotEqual(original, chinese)
+        XCTAssertNotEqual(chinese, english)
+        let polish = library.render(.polish, style: style)
+        XCTAssertTrue(polish.contains("不要回答问题"))
+        XCTAssertFalse(polish.contains("只输出 JSON"))
+        XCTAssertFalse(polish.contains("{{target}}"))
+    }
+
+    func testOptimizeRequestUsesTargetTermsAndSourceLanguage() async throws {
+        let originalJSON = #"{"text":"I want to sign in.","notes":[]}"#
+        let chineseJSON = #"{"text":"我想登录。","notes":[{"from":"log in","to":"登录","reason":"更自然"}]}"#
+        let englishJSON = #"{"text":"I would like to sign in.","notes":[]}"#
+        let stub = Stub(statuses: [200, 200, 200], bodies: [
+            completion(originalJSON), completion(chineseJSON), completion(englishJSON)
+        ])
+        let client = try Bailian(workspace: "workspace", apiKey: "test-key", log: { _ in }) {
+            try await stub.respond(to: $0)
+        }
+        let style = TextStyle(tone: .casual, description: "简洁", chinese: "简体中文", english: "美式英语")
+        let original = try await client.optimize(
+            "I want to log in.", target: .original, style: style, terms: ["Orca", "声落"], sourceLanguage: "en"
+        )
+        XCTAssertEqual(original.text, "I want to sign in.")
+        XCTAssertTrue(original.notes.isEmpty)
+        let chinese = try await client.optimize("I want to log in.", target: .chinese, style: style, terms: ["Orca"])
+        XCTAssertEqual(chinese.text, "我想登录。")
+        XCTAssertEqual(chinese.notes.map(\.to), ["登录"])
+        let english = try await client.optimize("我想登录。", target: .english, style: style)
+        XCTAssertEqual(english.text, "I would like to sign in.")
+        let requests = await stub.requests
+        XCTAssertEqual(requests.count, 3)
+        let messages = try requests.map { try XCTUnwrap(payload($0)["messages"] as? [[String: String]]) }
+        XCTAssertEqual(messages.map { $0.last?["content"] }, ["I want to log in.", "I want to log in.", "我想登录。"])
+        XCTAssertTrue(messages[0][0]["content"]?.contains("不要翻译成其他语言") == true)
+        XCTAssertTrue(messages[0][0]["content"]?.contains("Orca") == true)
+        XCTAssertTrue(messages[0][0]["content"]?.contains("声落") == true)
+        XCTAssertTrue(messages[0][0]["content"]?.contains("原文语种提示：en") == true)
+        XCTAssertTrue(messages[1][0]["content"]?.contains("简体中文") == true)
+        XCTAssertFalse(messages[1][0]["content"]?.contains("不要翻译成其他语言") == true)
+        XCTAssertTrue(messages[2][0]["content"]?.contains("美式英语") == true)
+        XCTAssertNotEqual(messages[0][0]["content"], messages[1][0]["content"])
+        XCTAssertNotEqual(messages[1][0]["content"], messages[2][0]["content"])
+    }
+
+    func testOptimizeParsesFencedJSONFromModel() async throws {
+        let fenced = """
+        ```json
+        {"text":"Sign in to Orca.","notes":[{"from":"OCHA","to":"Orca","reason":"产品名"}]}
+        ```
+        """
+        let stub = Stub(statuses: [200], bodies: [completion(fenced)])
+        let client = try Bailian(workspace: "workspace", apiKey: "test-key", log: { _ in }) {
+            try await stub.respond(to: $0)
+        }
+        let result = try await client.optimize("OCHA", target: .original, style: TextStyle())
+        XCTAssertEqual(result.text, "Sign in to Orca.")
+        XCTAssertEqual(result.notes.map(\.to), ["Orca"])
+    }
+
+    func testLookupParsesDictionaryAndTranslationJSON() throws {
+        let dictionary = try TextLookup.parse("""
+        {"kind":"dictionary","query":"snowy","phoneticUK":"/ˈsnəʊi/","phoneticUS":"/ˈsnoʊi/","pinyin":"",
+         "senses":[{"pos":"adj.","gloss":"多雪的","examples":["a snowy day"]}],
+         "collocations":["snowy weather"]}
+        """)
+        guard case .dictionary(let entry) = dictionary else {
+            return XCTFail("expected dictionary")
+        }
+        XCTAssertEqual(entry.query, "snowy")
+        XCTAssertEqual(entry.phoneticUK, "/ˈsnəʊi/")
+        XCTAssertEqual(entry.senses.map(\.gloss), ["多雪的"])
+        XCTAssertTrue(entry.markdown.contains("多雪的"))
+
+        let translation = try TextLookup.parse("""
+        ```json
+        {"kind":"translation","text":"今早雪下得很大。","notes":[{"from":"It snows a lot","to":"雪下得很大","reason":"更自然"}]}
+        ```
+        """)
+        guard case .translation(let result) = translation else {
+            return XCTFail("expected translation")
+        }
+        XCTAssertEqual(result.text, "今早雪下得很大。")
+        XCTAssertEqual(result.notes.map(\.to), ["雪下得很大"])
+
+        do {
+            _ = try TextLookup.parse(#"{"kind":"dictionary","query":"snowy","senses":[]}"#)
+            XCTFail("empty senses should fail")
+        } catch VoiceError.emptyResponse {}
+        do {
+            _ = try TextLookup.parse(#"{"kind":"other","text":"x"}"#)
+            XCTFail("unknown kind should fail")
+        } catch VoiceError.invalidResponse {}
+    }
+
+    func testLookupRequestUsesTargetAndTerms() async throws {
+        let json = #"{"kind":"dictionary","query":"snowy","phoneticUK":"","phoneticUS":"","pinyin":"","senses":[{"pos":"adj.","gloss":"多雪的","examples":[]}],"collocations":[]}"#
+        let stub = Stub(statuses: [200], bodies: [completion(json)])
+        let client = try Bailian(workspace: "workspace", apiKey: "test-key", log: { _ in }) {
+            try await stub.respond(to: $0)
+        }
+        let result = try await client.lookup("snowy", to: .chinese, style: TextStyle(chinese: "简体中文"), terms: ["Orca"])
+        guard case .dictionary(let entry) = result else {
+            return XCTFail("expected dictionary")
+        }
+        XCTAssertEqual(entry.query, "snowy")
+        let requests = await stub.requests
+        let messages = try XCTUnwrap(payload(requests[0])["messages"] as? [[String: String]])
+        XCTAssertEqual(messages.last?["content"], "snowy")
+        XCTAssertTrue(messages[0]["content"]?.contains("简体中文") == true)
+        XCTAssertTrue(messages[0]["content"]?.contains("Orca") == true)
+        XCTAssertFalse(messages[0]["content"]?.contains("{{target}}") == true)
+        XCTAssertTrue(messages[0]["content"]?.contains("kind") == true)
+    }
+
     func testNASQuestionStaysVerbatimInPlainDictation() async throws {
         let stub = Stub(statuses: [200, 200])
         let client = try Bailian(workspace: "workspace", apiKey: "test-key", log: { _ in }) {
@@ -91,20 +304,33 @@ final class BailianTests: XCTestCase {
         let bytes = try XCTUnwrap(request.httpBody)
         return try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
     }
+
+    private func completion(_ content: String) -> Data {
+        let payload: [String: Any] = [
+            "choices": [["message": ["content": content], "finish_reason": "stop"]]
+        ]
+        return try! JSONSerialization.data(withJSONObject: payload)
+    }
 }
 
 private actor Stub {
     private var statuses: [Int]
+    private var bodies: [Data]
     private(set) var requests: [URLRequest] = []
 
-    init(statuses: [Int]) { self.statuses = statuses }
+    init(statuses: [Int], bodies: [Data] = []) {
+        self.statuses = statuses
+        self.bodies = bodies
+    }
 
     func respond(to request: URLRequest) throws -> (Data, URLResponse) {
         requests.append(request)
         let code = statuses.removeFirst()
         let url = try XCTUnwrap(request.url)
         let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: nil))
-        let data = Data(#"{"choices":[{"message":{"content":"结果"},"finish_reason":"stop"}]}"#.utf8)
+        let data = bodies.isEmpty
+            ? Data(#"{"choices":[{"message":{"content":"结果"},"finish_reason":"stop"}]}"#.utf8)
+            : bodies.removeFirst()
         return (data, response)
     }
 }

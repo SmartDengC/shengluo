@@ -130,9 +130,11 @@ final class Preferences: ObservableObject {
             guard let index = history.firstIndex(where: { $0.id == id }),
                   audio.location(for: history[index]) != nil else { return false }
             history[index].text = text
+            history[index].translationSpeechLanguage = request.translationSpeechLanguage
             return true
         }
-        var entry = HistoryEntry(id: UUID(), date: .now, action: request.action, text: text)
+        var entry = HistoryEntry(id: UUID(), date: .now, action: request.action, text: text,
+                                 translationSpeechLanguage: request.translationSpeechLanguage)
         var retained = true
         if keepAudio, let data {
             do {
@@ -145,6 +147,14 @@ final class Preferences: ObservableObject {
         }
         history.insert(entry, at: 0)
         return retained
+    }
+
+    @discardableResult
+    func updateHistoryText(id: UUID, text: String, speechLanguage: String?) -> Bool {
+        guard let index = history.firstIndex(where: { $0.id == id }) else { return false }
+        history[index].text = text
+        history[index].translationSpeechLanguage = speechLanguage
+        return true
     }
 
     func rateHistory(_ id: UUID, rating: Int?) {
@@ -177,6 +187,8 @@ final class Preferences: ObservableObject {
         if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: key) }
     }
 }
+
+extension Preferences: HistoryTextUpdating {}
 
 @MainActor
 enum Credential {

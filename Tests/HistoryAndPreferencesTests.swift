@@ -70,6 +70,157 @@ final class HistoryAndPreferencesTests: XCTestCase {
         }
     }
 
+    func testUpdateHistoryTextReplacesTextAndSpeechLanguageOnly() async throws {
+        try withPreferences { defaults, audio in
+            let settings = Preferences(defaults: defaults, audio: audio)
+            settings.keepAudio = true
+            let data = Data([0, 1, 2, 3])
+            XCTAssertTrue(settings.record("first", request: request, audio: data, updating: nil))
+            let entry = try XCTUnwrap(settings.history.first)
+            settings.rateHistory(entry.id, rating: 5)
+            XCTAssertTrue(settings.updateHistoryText(id: entry.id, text: "optimized", speechLanguage: "en-GB"))
+            let updated = try XCTUnwrap(settings.history.first)
+            XCTAssertEqual(updated.id, entry.id)
+            XCTAssertEqual(updated.date, entry.date)
+            XCTAssertEqual(updated.action, entry.action)
+            XCTAssertEqual(updated.text, "optimized")
+            XCTAssertEqual(updated.rating, 5)
+            XCTAssertEqual(updated.audioFile, entry.audioFile)
+            XCTAssertEqual(updated.translationSpeechLanguage, "en-GB")
+            XCTAssertEqual(try Data(contentsOf: try XCTUnwrap(audio.location(for: updated))), data)
+            XCTAssertFalse(settings.updateHistoryText(id: UUID(), text: "missing", speechLanguage: nil))
+        }
+    }
+
+    func testOptimizeParsesJSONAndRejectsEmptyText() throws {
+        let parsed = try HistoryOptimization.parse("""
+        {"text":"I want to sign in to Grok in Orca. How do I do that?",
+         "notes":[{"from":"log in to Grok in OCHA","to":"sign in to Grok in Orca",
+                   "reason":"OCHA 应为产品名 Orca；sign in to 更自然。"}]}
+        """)
+        XCTAssertEqual(parsed.text, "I want to sign in to Grok in Orca. How do I do that?")
+        XCTAssertEqual(parsed.notes.count, 1)
+        XCTAssertEqual(parsed.notes[0].from, "log in to Grok in OCHA")
+        XCTAssertEqual(parsed.notes[0].to, "sign in to Grok in Orca")
+
+        let fenced = try HistoryOptimization.parse("""
+        ```json
+        {"text":"Hello there.","notes":[]}
+        ```
+        """)
+        XCTAssertEqual(fenced.text, "Hello there.")
+        XCTAssertTrue(fenced.notes.isEmpty)
+
+        let skipped = try HistoryOptimization.parse(
+            #"{"text":"Keep me.","notes":[{"from":"","to":"","reason":"ignore"},{"from":"a","to":"b","reason":""}]}"#
+        )
+        XCTAssertEqual(skipped.notes.map(\.from), ["a"])
+
+        do {
+            _ = try HistoryOptimization.parse("")
+            XCTFail("empty payload should fail")
+        } catch VoiceError.emptyResponse {}
+        do {
+            _ = try HistoryOptimization.parse(#"{"text":"   ","notes":[]}"#)
+            XCTFail("blank text should fail")
+        } catch VoiceError.emptyResponse {}
+        do {
+            _ = try HistoryOptimization.parse("not json")
+            XCTFail("invalid JSON should fail")
+        } catch VoiceError.invalidResponse {}
+        do {
+            _ = try HistoryOptimization.parse(#"{"notes":[]}"#)
+            XCTFail("missing text should fail")
+        } catch VoiceError.invalidResponse {}
+    }
+
+    func testOptimizeDefaultTargetIsOriginalForChineseAndEnglish() {
+        let chinese = HistoryEntry(id: UUID(), date: .now, action: .dictate,
+                                   text: "请在电脑端页面添加一个播放结果的功能。")
+        let english = HistoryEntry(id: UUID(), date: .now, action: .dictate,
+                                   text: "I want to log in to Grok in OCHA. How do I operate it?")
+        let style = TextStyle(chinese: "繁體中文", english: "英式英语")
+        let session = HistoryOptimizeSession(
+            entry: english, originalLanguage: "en", style: style, terms: ["Orca"]
+        ) { throw VoiceError.setup }
+        XCTAssertEqual(session.target, .original)
+        XCTAssertEqual(session.speechLanguage, "en")
+        XCTAssertFalse(session.canApply)
+        XCTAssertEqual(
+            HistoryOptimizeTarget.original.speechLanguage(
+                style: style, original: HistoryTranslationPlayback.language(for: chinese, fallback: .english)
+            ),
+            "zh-CN"
+        )
+        XCTAssertEqual(
+            HistoryOptimizeTarget.original.speechLanguage(
+                style: style, original: HistoryTranslationPlayback.language(for: english, fallback: .chinese)
+            ),
+            "en"
+        )
+        XCTAssertEqual(HistoryOptimizeTarget.chinese.speechLanguage(style: style, original: "en"), "zh-TW")
+        XCTAssertEqual(HistoryOptimizeTarget.english.speechLanguage(style: style, original: "zh-CN"), "en-GB")
+    }
+
+    func testTranslationPlaybackKeepsDialectWithoutOriginalAudio() async throws {
+        try withPreferences { defaults, audio in
+            let settings = Preferences(defaults: defaults, audio: audio)
+            let translation = VoiceRequest(action: .translate, smart: false, language: .english,
+                                           languageHint: nil, style: TextStyle(english: "英式英语"),
+                                           selection: nil, readOnly: false)
+            XCTAssertTrue(settings.record("I encountered this issue.", request: translation,
+                                          audio: nil, updating: nil))
+            let saved = try XCTUnwrap(Preferences(defaults: defaults, audio: audio).history.first)
+            XCTAssertNil(saved.request)
+            XCTAssertNil(saved.audioFile)
+            XCTAssertEqual(HistoryTranslationPlayback.language(for: saved, fallback: .chinese), "en-GB")
+        }
+    }
+
+    func testTranslationPlaybackDetectsLanguageOfLegacyText() async throws {
+        let legacy = LegacyEntry(id: UUID(), date: .now, action: .translate,
+                                 text: "I encountered this issue while testing the new keyboard.")
+        let entry = try JSONDecoder().decode(HistoryEntry.self, from: JSONEncoder().encode(legacy))
+        XCTAssertNil(entry.translationSpeechLanguage)
+        XCTAssertEqual(HistoryTranslationPlayback.language(for: entry, fallback: .chinese), "en")
+    }
+
+    func testPlaybackDetectsLanguageForNonTranslationHistoryEntries() async throws {
+        let chinese = HistoryEntry(id: UUID(), date: .now, action: .dictate,
+                                   text: "请在电脑端页面添加一个播放结果的功能。")
+        let english = HistoryEntry(id: UUID(), date: .now, action: .dictate,
+                                   text: "I want to log in to Grok in OCHA. How do I operate it?")
+        XCTAssertNil(chinese.translationSpeechLanguage)
+        XCTAssertNil(english.translationSpeechLanguage)
+        XCTAssertEqual(HistoryTranslationPlayback.language(for: chinese, fallback: .english), "zh-CN")
+        XCTAssertEqual(HistoryTranslationPlayback.language(for: english, fallback: .chinese), "en")
+    }
+
+    func testPlaybackPrefersOriginalRecordingThenSynthesizesText() async throws {
+        let entry = HistoryEntry(id: UUID(), date: .now, action: .dictate,
+                                 text: "请在电脑端页面添加一个播放结果的功能。")
+        let url = URL(fileURLWithPath: "/tmp/shengluo-history.wav")
+        XCTAssertEqual(HistoryTranslationPlayback.source(for: entry, audioURL: url, fallback: .english),
+                       .recording(url))
+        XCTAssertEqual(HistoryTranslationPlayback.source(for: entry, audioURL: nil, fallback: .english),
+                       .text("请在电脑端页面添加一个播放结果的功能。", language: "zh-CN"))
+        let empty = HistoryEntry(id: UUID(), date: .now, action: .dictate, text: "   ")
+        XCTAssertNil(HistoryTranslationPlayback.source(for: empty, audioURL: nil, fallback: .chinese))
+    }
+
+    func testSpeechVoiceMatchesHistoryLanguage() {
+        XCTAssertEqual(Bailian.speechVoice(for: "zh-CN"),
+                       Bailian.SpeechVoice(id: "longanlingxin_v3.1", languageHint: nil))
+        XCTAssertEqual(Bailian.speechVoice(for: "en-GB"),
+                       Bailian.SpeechVoice(id: "Emily_v3.1", languageHint: nil))
+        XCTAssertEqual(Bailian.speechVoice(for: "en-US"),
+                       Bailian.SpeechVoice(id: "Abby_v3.1", languageHint: nil))
+        XCTAssertEqual(Bailian.speechVoice(for: "en"),
+                       Bailian.SpeechVoice(id: "Abby_v3.1", languageHint: nil))
+        XCTAssertEqual(Bailian.speechVoice(for: "ja-JP"),
+                       Bailian.SpeechVoice(id: "longanfengyue_v3.1", languageHint: "ja"))
+    }
+
     private var request: VoiceRequest {
         VoiceRequest(action: .dictate, smart: true, language: .english, languageHint: nil,
                      style: TextStyle(), selection: nil, readOnly: false)

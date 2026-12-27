@@ -11,6 +11,8 @@ enum KeyboardHandoff {
     static let urlScheme = "shengluo"
     static let defaultPendingLifetime: TimeInterval = 300
 
+    static let openAppURL = URL(string: "\(urlScheme)://open")!
+
     static func keyboardRecordingURL(for id: UUID) -> URL {
         URL(string: "\(urlScheme)://keyboard-session/\(id.uuidString)")!
     }
@@ -18,6 +20,10 @@ enum KeyboardHandoff {
     static func keyboardRecordingID(from url: URL) -> UUID? {
         guard url.scheme == urlScheme, url.host == "keyboard-session", url.pathComponents.count == 2 else { return nil }
         return UUID(uuidString: url.lastPathComponent)
+    }
+
+    static func isOpenAppURL(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == urlScheme && url.host?.lowercased() == "open"
     }
 
     struct PendingInsertion: Codable, Equatable, Sendable {

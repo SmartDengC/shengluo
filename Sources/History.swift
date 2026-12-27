@@ -34,6 +34,99 @@ struct HistoryEntry: Codable, Identifiable {
     var audioFile: String? = nil
     var rating: Int? = nil
     var request: VoiceRequest? = nil
+    var translationSpeechLanguage: String? = nil
+}
+
+enum HistoryOptimizeTarget: String, CaseIterable, Identifiable, Sendable {
+    case original, chinese, english
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .original: "保持原文"
+        case .chinese: "中文"
+        case .english: "英文"
+        }
+    }
+
+    func goal(style: TextStyle) -> String {
+        switch self {
+        case .original:
+            "与原文相同的语言（中文保持中文，英文保持英文）。在同一语言内纠正语法、搭配和用词，不要翻译成其他语言"
+        case .chinese: style.chinese
+        case .english: style.english
+        }
+    }
+
+    func speechLanguage(style: TextStyle, original: String) -> String {
+        switch self {
+        case .chinese: style.chinese == "繁體中文" ? "zh-TW" : "zh-CN"
+        case .english: style.english == "英式英语" ? "en-GB" : "en-US"
+        case .original: original
+        }
+    }
+}
+
+@MainActor
+protocol HistoryTextUpdating: AnyObject {
+    @discardableResult
+    func updateHistoryText(id: UUID, text: String, speechLanguage: String?) -> Bool
+}
+
+struct HistoryOptimization: Equatable, Sendable {
+    struct Note: Equatable, Sendable {
+        var from: String
+        var to: String
+        var reason: String
+    }
+
+    var text: String
+    var notes: [Note]
+
+    static func parse(_ raw: String) throws -> HistoryOptimization {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw VoiceError.emptyResponse }
+        let json = extractJSON(from: trimmed)
+        guard let data = json.data(using: .utf8),
+              let payload = try? JSONDecoder().decode(Payload.self, from: data) else {
+            throw VoiceError.invalidResponse
+        }
+        let text = payload.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw VoiceError.emptyResponse }
+        let notes = (payload.notes ?? []).compactMap { note -> Note? in
+            let from = note.from?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let to = note.to?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let reason = note.reason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !from.isEmpty || !to.isEmpty else { return nil }
+            return Note(from: from, to: to, reason: reason)
+        }
+        return HistoryOptimization(text: text, notes: notes)
+    }
+
+    private static func extractJSON(from text: String) -> String {
+        var body = text
+        if body.hasPrefix("```") {
+            body = String(body.drop(while: { $0 != "\n" }).dropFirst())
+            if let end = body.range(of: "```") { body = String(body[..<end.lowerBound]) }
+            body = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let start = body.firstIndex(of: "{"), let end = body.lastIndex(of: "}") {
+            return String(body[start...end])
+        }
+        return body
+    }
+
+    private struct Payload: Decodable {
+        let text: String
+        let notes: [NotePayload]?
+
+        struct NotePayload: Decodable {
+            let from: String?
+            let to: String?
+            let reason: String?
+        }
+    }
 }
 
 struct HistoryAudio {

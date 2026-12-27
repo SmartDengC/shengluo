@@ -55,6 +55,11 @@ struct ContentView: View {
             if fromKeyboard { selectedTab = 0 }
         }
         .onOpenURL { url in
+            if KeyboardHandoff.isOpenAppURL(url) {
+                selectedTab = 0
+                controller.dismissKeyboardBounce()
+                return
+            }
             if let id = KeyboardHandoff.keyboardRecordingID(from: url) {
                 selectedTab = 0
                 controller.prepareKeyboardHandoff()

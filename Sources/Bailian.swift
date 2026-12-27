@@ -17,6 +17,7 @@ enum VoiceAction: String, Codable, CaseIterable, Identifiable, Sendable {
 
 enum VoiceError: LocalizedError {
     case setup, microphone, recording, emptyAudio, oversizedAudio, emptyResponse, invalidResponse
+    case audioDownload
     case service(Int), missingPrompts
 
     var errorDescription: String? {
@@ -29,6 +30,7 @@ enum VoiceError: LocalizedError {
         case .oversizedAudio: "音频超出百炼请求大小限制，请缩短录音。"
         case .emptyResponse: "未得到可用文字。"
         case .invalidResponse: "百炼返回了无法读取的结果。"
+        case .audioDownload: "百炼语音已生成，但音频下载失败。"
         case .service(401), .service(403): "百炼拒绝访问，请检查 API Key、业务空间及模型权限。"
         case .service(429): "百炼请求达到频率或额度限制，请稍后重试。"
         case .service(let status): "百炼请求失败（HTTP \(status)）。"
@@ -38,34 +40,80 @@ enum VoiceError: LocalizedError {
 
 struct Bailian: Sendable {
     static let session = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
+    static let downloads = URLSession(configuration: .ephemeral)
+    static let speechModel = "qwen-audio-3.1-tts-flash"
+
+    struct SpeechVoice: Equatable, Sendable {
+        let id: String
+        let languageHint: String?
+    }
 
     private let endpoint: URL
+    private let ttsEndpoint: URL
     private let apiKey: String
     private let prompts: PromptLibrary
     private let transport: @Sendable (URLRequest) async throws -> (Data, URLResponse)
+    private let download: @Sendable (URLRequest) async throws -> (Data, URLResponse)
     private let rateLimitDelay: Duration
     private let log: @Sendable (String) -> Void
 
-    static func endpoint(for workspace: String) -> URL? {
-        if workspace.contains(".") {
-            return URL(string: "https://\(workspace)/compatible-mode/v1/chat/completions")
-        }
+    private static func host(for workspace: String) -> String? {
+        if workspace.contains(".") { return workspace }
         guard workspace.wholeMatch(of: /[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?/) != nil else {
             return nil
         }
-        return URL(string: "https://\(workspace).cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions")
+        return "\(workspace).cn-beijing.maas.aliyuncs.com"
+    }
+
+    static func endpoint(for workspace: String) -> URL? {
+        host(for: workspace).flatMap { URL(string: "https://\($0)/compatible-mode/v1/chat/completions") }
+    }
+
+    static func ttsEndpoint(for workspace: String) -> URL? {
+        host(for: workspace).flatMap { URL(string: "https://\($0)/api/v1/services/audio/tts/SpeechSynthesizer") }
+    }
+
+    static func speechVoice(for language: String) -> SpeechVoice {
+        let parts = language.split(separator: "-")
+        let code = parts.first.map(String.init)?.lowercased() ?? language.lowercased()
+        let region = parts.dropFirst().first.map { String($0).uppercased() }
+        switch code {
+        case "en":
+            return SpeechVoice(id: region == "GB" ? "Emily_v3.1" : "Abby_v3.1", languageHint: nil)
+        case "zh":
+            return SpeechVoice(id: "longanlingxin_v3.1", languageHint: nil)
+        case "ja":
+            return SpeechVoice(id: "longanfengyue_v3.1", languageHint: "ja")
+        case "ko":
+            return SpeechVoice(id: "longanhuan_v3.1", languageHint: "ko")
+        case "fr":
+            return SpeechVoice(id: "longanlingxin_v3.1", languageHint: "fr")
+        case "de":
+            return SpeechVoice(id: "xunanchuan_v3.1", languageHint: "de")
+        case "es":
+            return SpeechVoice(id: "longanlingxin_v3.1", languageHint: "es")
+        default:
+            return SpeechVoice(id: "longanlingxin_v3.1", languageHint: code.isEmpty ? nil : code)
+        }
     }
 
     init(workspace: String, apiKey: String, rateLimitDelay: Duration = .seconds(2),
          log: @escaping @Sendable (String) -> Void = Diagnostics.record,
          transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = {
              try await Self.session.data(for: $0)
+         },
+         download: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = {
+             try await Self.downloads.data(for: $0)
          }) throws {
-        guard let endpoint = Self.endpoint(for: workspace), !apiKey.isEmpty else { throw VoiceError.setup }
+        guard let endpoint = Self.endpoint(for: workspace),
+              let ttsEndpoint = Self.ttsEndpoint(for: workspace),
+              !apiKey.isEmpty else { throw VoiceError.setup }
         self.endpoint = endpoint
+        self.ttsEndpoint = ttsEndpoint
         self.apiKey = apiKey
         self.rateLimitDelay = rateLimitDelay
         self.transport = transport
+        self.download = download
         self.log = log
         self.prompts = try PromptLibrary()
     }
@@ -110,8 +158,76 @@ struct Bailian: Sendable {
         try await generate(prompts.render(.ask, style: style), question)
     }
 
+    func lookup(_ text: String, to language: TranslationLanguage, style: TextStyle,
+                terms: [String] = []) async throws -> TextLookup {
+        let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty else { throw VoiceError.emptyResponse }
+        var prompt = prompts.render(.lookup, style: style, target: language)
+        if !terms.isEmpty {
+            prompt += "\n实体词表（人名、项目名和术语）：" + terms.joined(separator: "、")
+        }
+        return try TextLookup.parse(try await generate(prompt, input))
+    }
+
+    func optimize(_ text: String, target: HistoryOptimizeTarget, style: TextStyle,
+                  terms: [String] = [], sourceLanguage: String? = nil) async throws -> HistoryOptimization {
+        let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty else { throw VoiceError.emptyResponse }
+        var prompt = prompts.render(.optimize, style: style, goal: target.goal(style: style))
+        if !terms.isEmpty {
+            prompt += "\n实体词表（人名、项目名和术语）：" + terms.joined(separator: "、")
+        }
+        if let sourceLanguage, !sourceLanguage.isEmpty {
+            prompt += "\n原文语种提示：\(sourceLanguage)"
+        }
+        return try HistoryOptimization.parse(try await generate(prompt, input))
+    }
+
     func checkConnection() async throws {
         _ = try await generate("回复 OK。", "检查连接", maxTokens: 32)
+    }
+
+    func synthesize(_ text: String, language: String) async throws -> Data {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw VoiceError.emptyResponse }
+        let voice = Self.speechVoice(for: language)
+        var input: [String: Any] = [
+            "text": text,
+            "voice": voice.id,
+            "format": "wav",
+            "sample_rate": 24_000
+        ]
+        if let hint = voice.languageHint {
+            input["language_hints"] = [hint]
+        }
+        let data = try await post(["model": Self.speechModel, "input": input], url: ttsEndpoint,
+                                  model: Self.speechModel, sse: true)
+        let parsed = Self.speechAudio(from: data)
+        if let bytes = parsed.bytes, !bytes.isEmpty { return bytes }
+        guard let url = parsed.url else { throw VoiceError.invalidResponse }
+        return try await fetchAudio(Self.secureDownloadURL(url))
+    }
+
+    static func secureDownloadURL(_ url: URL) -> URL {
+        guard url.scheme?.lowercased() == "http",
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        components.scheme = "https"
+        return components.url ?? url
+    }
+
+    static func speechAudio(from data: Data) -> (bytes: Data?, url: URL?) {
+        if let decoded = try? JSONDecoder().decode(Speech.self, from: data) {
+            return (decoded.output.audio.decodedData, decoded.output.audio.parsedURL)
+        }
+        var chunks: [Data] = []
+        var url: URL?
+        for payload in ssePayloads(in: data) {
+            guard let decoded = try? JSONDecoder().decode(Speech.self, from: payload) else { continue }
+            if let part = decoded.output.audio.decodedData, !part.isEmpty { chunks.append(part) }
+            if let parsed = decoded.output.audio.parsedURL { url = parsed }
+        }
+        let bytes = chunks.isEmpty ? nil : chunks.reduce(into: Data()) { $0.append($1) }
+        return (bytes, url)
     }
 
     private func generate(_ prompt: String, _ input: String, maxTokens: Int = 8192) async throws -> String {
@@ -125,29 +241,8 @@ struct Bailian: Sendable {
     private func complete(_ payload: [String: Any]) async throws -> String {
         var payload = payload
         payload["stream"] = false
-        var request = URLRequest(url: endpoint, timeoutInterval: 90)
-        request.httpMethod = "POST"
-        request.setValue("Bearer " + apiKey, forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
         let model = payload["model"] as? String ?? "unknown"
-        let first = try await send(request, model: model)
-        let data: Data
-        if first.status == 429 {
-            try await Task.sleep(for: rateLimitDelay)
-            let second = try await send(request, model: model)
-            guard (200..<300).contains(second.status) else {
-                log("api_error status=\(second.status) body=\(String(decoding: second.data, as: UTF8.self))")
-                throw VoiceError.service(second.status)
-            }
-            data = second.data
-        } else {
-            guard (200..<300).contains(first.status) else {
-                log("api_error status=\(first.status) body=\(String(decoding: first.data, as: UTF8.self))")
-                throw VoiceError.service(first.status)
-            }
-            data = first.data
-        }
+        let data = try await post(payload, url: endpoint, model: model)
         guard let decoded = try? JSONDecoder().decode(Completion.self, from: data),
               let choice = decoded.choices.first,
               choice.finishReason != "length" else { throw VoiceError.invalidResponse }
@@ -155,6 +250,49 @@ struct Bailian: Sendable {
             throw VoiceError.emptyResponse
         }
         return content
+    }
+
+    private func fetchAudio(_ url: URL) async throws -> Data {
+        var request = URLRequest(url: url, timeoutInterval: 90)
+        request.httpMethod = "GET"
+        let start = ContinuousClock.now
+        do {
+            let (audio, response) = try await download(request)
+            guard let response = response as? HTTPURLResponse else { throw VoiceError.audioDownload }
+            log("api model=\(Self.speechModel) download status=\(response.statusCode) scheme=\(url.scheme ?? "") host=\(url.host ?? "") duration=\(start.duration(to: .now))")
+            guard (200..<300).contains(response.statusCode), !audio.isEmpty else { throw VoiceError.audioDownload }
+            return audio
+        } catch let error as VoiceError {
+            throw error
+        } catch {
+            let ns = error as NSError
+            log("api model=\(Self.speechModel) download_failure scheme=\(url.scheme ?? "") host=\(url.host ?? "") domain=\(ns.domain) code=\(ns.code) duration=\(start.duration(to: .now))")
+            throw VoiceError.audioDownload
+        }
+    }
+
+    private func post(_ payload: [String: Any], url: URL, model: String, sse: Bool = false) async throws -> Data {
+        var request = URLRequest(url: url, timeoutInterval: 90)
+        request.httpMethod = "POST"
+        request.setValue("Bearer " + apiKey, forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if sse { request.setValue("enable", forHTTPHeaderField: "X-DashScope-SSE") }
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        let first = try await send(request, model: model)
+        if first.status == 429 {
+            try await Task.sleep(for: rateLimitDelay)
+            let second = try await send(request, model: model)
+            guard (200..<300).contains(second.status) else {
+                log("api_error status=\(second.status) body=\(String(decoding: second.data, as: UTF8.self))")
+                throw VoiceError.service(second.status)
+            }
+            return second.data
+        }
+        guard (200..<300).contains(first.status) else {
+            log("api_error status=\(first.status) body=\(String(decoding: first.data, as: UTF8.self))")
+            throw VoiceError.service(first.status)
+        }
+        return first.data
     }
 
     private func send(_ request: URLRequest, model: String) async throws -> (data: Data, status: Int) {
@@ -187,6 +325,49 @@ struct Bailian: Sendable {
             }
         }
         let choices: [Choice]
+    }
+
+    private struct Speech: Decodable {
+        struct Output: Decodable {
+            struct Audio: Decodable {
+                let url: String?
+                let data: String?
+
+                var decodedData: Data? {
+                    guard let data, !data.isEmpty else { return nil }
+                    return Data(base64Encoded: data)
+                }
+
+                var parsedURL: URL? {
+                    guard let url, !url.isEmpty else { return nil }
+                    return URL(string: url)
+                }
+            }
+            let audio: Audio
+            let finishReason: String?
+
+            enum CodingKeys: String, CodingKey {
+                case audio
+                case finishReason = "finish_reason"
+            }
+        }
+        let output: Output
+    }
+
+    private static func ssePayloads(in data: Data) -> [Data] {
+        String(decoding: data, as: UTF8.self)
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: "\n\n")
+            .compactMap { block in
+                let json = block.split(separator: "\n", omittingEmptySubsequences: false)
+                    .compactMap { line -> String? in
+                        guard line.hasPrefix("data:") else { return nil }
+                        let value = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                        return value.isEmpty ? nil : value
+                    }
+                    .joined()
+                return json.isEmpty ? nil : Data(json.utf8)
+            }
     }
 
     private final class NoRedirects: NSObject, URLSessionTaskDelegate {

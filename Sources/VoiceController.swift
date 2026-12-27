@@ -50,11 +50,14 @@ final class VoiceController: ObservableObject {
     }
     @Published private(set) var audioLevel: Double = 0
     @Published private(set) var shortcutError: String?
-    @Published private(set) var activeAction: VoiceAction?
+    @Published private(set) var activeAction: VoiceAction? {
+        didSet { if activeAction != nil { historyPlayback.stop() } }
+    }
     @Published private(set) var microphone = AVCaptureDevice.authorizationStatus(for: .audio)
     @Published private(set) var accessibility = AXIsProcessTrusted()
 
     let settings = Preferences()
+    let historyPlayback = HistoryTranslationPlayback()
     private let hotKeys = HotKeys()
     private let recording = Recording()
     private let corrections = CorrectionMonitor()
