@@ -27,27 +27,28 @@ final class KeyboardViewModel: ObservableObject {
     }
 
     func refresh(hasFullAccess: Bool, needsSwitchKey: Bool) {
-        self.hasFullAccess = hasFullAccess
-        self.needsInputModeSwitchKey = needsSwitchKey
+        if self.hasFullAccess != hasFullAccess { self.hasFullAccess = hasFullAccess }
+        if self.needsInputModeSwitchKey != needsSwitchKey { self.needsInputModeSwitchKey = needsSwitchKey }
         guard hasFullAccess else {
-            pendingFill = nil
-            isKeepAliveActive = false
+            if pendingFill != nil { pendingFill = nil }
+            if isKeepAliveActive { isKeepAliveActive = false }
             return
         }
         let store = AppGroupStore.shared
         if let data = store.defaults.data(forKey: "targetLanguages"),
            let langs = try? JSONDecoder().decode([TranslationLanguage].self, from: data),
-           !langs.isEmpty {
+           !langs.isEmpty, targetLanguages != langs {
             targetLanguages = langs
         }
         if let raw = store.defaults.string(forKey: "language"),
            let lang = TranslationLanguage(rawValue: raw),
            targetLanguages.contains(lang) {
-            selectedLanguage = lang
+            if selectedLanguage != lang { selectedLanguage = lang }
         } else if let first = targetLanguages.first, !targetLanguages.contains(selectedLanguage) {
             selectedLanguage = first
         }
-        isKeepAliveActive = store.inPlaceSession()?.isAlive() == true
+        let alive = store.inPlaceSession()?.isAlive() == true
+        if isKeepAliveActive != alive { isKeepAliveActive = alive }
         pendingFill = store.peekPendingInsertion().map { item in
             let autoInsert = store.defaults.object(forKey: "autoInsertFromKeyboard") as? Bool ?? true
             let reason: String
@@ -116,6 +117,9 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
                 self?.updateVoice()
             }
         }
+        // Seed full-access, language, and keep-alive state before mounting SwiftUI to prevent
+        // a first-frame flash of the locked "no full access" layout.
+        viewModel.refresh(hasFullAccess: hasFullAccess, needsSwitchKey: needsInputModeSwitchKey)
         let rootView = KeyboardRootView(
             model: viewModel,
             onDictate: { [weak self] in await self?.toggleVoice(action: .dictate) },
@@ -176,6 +180,11 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
         ) else { return }
         viewModel.keyboardPage = page
         UISelectionFeedbackGenerator().selectionChanged()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        viewModel.refresh(hasFullAccess: hasFullAccess, needsSwitchKey: needsInputModeSwitchKey)
     }
 
     override func viewDidAppear(_ animated: Bool) {
