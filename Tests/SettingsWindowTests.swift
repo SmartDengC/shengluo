@@ -57,4 +57,11 @@ final class SettingsWindowTests: XCTestCase {
         XCTAssertTrue(ShengluoApp.shouldDismissPanel(at: NSPoint(x: 720, y: 150), panelFrame: panelFrame, panel: panel, eventWindow: nil))
         XCTAssertTrue(ShengluoApp.shouldDismissPanel(at: NSPoint(x: 720, y: 150), panelFrame: panelFrame, panel: panel, eventWindow: otherWindow))
     }
+
+    func testCenteredOriginPlacesWindowAtExactGeometricCenter() {
+        let visibleFrame = NSRect(x: 0, y: 70, width: 1728, height: 1007)
+        let origin = ShengluoApp.centeredOrigin(windowSize: NSSize(width: 780, height: 580), in: visibleFrame)
+        XCTAssertEqual(origin.x, 474)
+        XCTAssertEqual(origin.y, 284)
+    }
 }

@@ -40,8 +40,12 @@ enum VoiceError: LocalizedError {
 
 struct Bailian: Sendable {
     static let session = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
-    static let downloads = URLSession(configuration: .ephemeral)
+    static let downloads = URLSession(configuration: .ephemeral, delegate: HTTPSOnlyRedirects(), delegateQueue: nil)
+    static let textModel = "qwen-flash"
+    static let asrModel = "qwen3-asr-flash"
     static let speechModel = "qwen-audio-3.1-tts-flash"
+    static let requestTimeout: TimeInterval = 90
+    static let maxAudioDownloadBytes = 32 * 1024 * 1024
 
     struct SpeechVoice: Equatable, Sendable {
         let id: String
@@ -58,11 +62,20 @@ struct Bailian: Sendable {
     private let log: @Sendable (String) -> Void
 
     private static func host(for workspace: String) -> String? {
-        if workspace.contains(".") { return workspace }
-        guard workspace.wholeMatch(of: /[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?/) != nil else {
+        let trimmed = workspace.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.contains(".") {
+            let lowered = trimmed.lowercased()
+            // Restrict custom Bailian hostnames to valid *.aliyuncs.com FQDNs without userinfo, ports, paths, or queries.
+            guard lowered.wholeMatch(of: /[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.aliyuncs\.com/) != nil else {
+                return nil
+            }
+            return lowered
+        }
+        guard trimmed.wholeMatch(of: /[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?/) != nil else {
             return nil
         }
-        return "\(workspace).cn-beijing.maas.aliyuncs.com"
+        return "\(trimmed).cn-beijing.maas.aliyuncs.com"
     }
 
     static func endpoint(for workspace: String) -> URL? {
@@ -135,7 +148,7 @@ struct Bailian: Sendable {
         var options: [String: Any] = ["enable_itn": false]
         if let languageHint { options["language"] = languageHint.asrCode }
         return try await complete([
-            "model": "qwen3-asr-flash", "messages": messages, "asr_options": options
+            "model": Self.asrModel, "messages": messages, "asr_options": options
         ])
     }
 
@@ -232,7 +245,7 @@ struct Bailian: Sendable {
 
     private func generate(_ prompt: String, _ input: String, maxTokens: Int = 8192) async throws -> String {
         try await complete([
-            "model": "qwen-flash",
+            "model": Self.textModel,
             "messages": [["role": "system", "content": prompt], ["role": "user", "content": input]],
             "max_tokens": maxTokens
         ])
@@ -253,14 +266,22 @@ struct Bailian: Sendable {
     }
 
     private func fetchAudio(_ url: URL) async throws -> Data {
-        var request = URLRequest(url: url, timeoutInterval: 90)
+        guard url.scheme?.lowercased() == "https",
+              url.host?.isEmpty == false,
+              url.user == nil,
+              url.password == nil else {
+            throw VoiceError.audioDownload
+        }
+        var request = URLRequest(url: url, timeoutInterval: Self.requestTimeout)
         request.httpMethod = "GET"
         let start = ContinuousClock.now
         do {
             let (audio, response) = try await download(request)
             guard let response = response as? HTTPURLResponse else { throw VoiceError.audioDownload }
             log("api model=\(Self.speechModel) download status=\(response.statusCode) scheme=\(url.scheme ?? "") host=\(url.host ?? "") duration=\(start.duration(to: .now))")
-            guard (200..<300).contains(response.statusCode), !audio.isEmpty else { throw VoiceError.audioDownload }
+            guard (200..<300).contains(response.statusCode),
+                  !audio.isEmpty,
+                  audio.count <= Self.maxAudioDownloadBytes else { throw VoiceError.audioDownload }
             return audio
         } catch let error as VoiceError {
             throw error
@@ -272,7 +293,7 @@ struct Bailian: Sendable {
     }
 
     private func post(_ payload: [String: Any], url: URL, model: String, sse: Bool = false) async throws -> Data {
-        var request = URLRequest(url: url, timeoutInterval: 90)
+        var request = URLRequest(url: url, timeoutInterval: Self.requestTimeout)
         request.httpMethod = "POST"
         request.setValue("Bearer " + apiKey, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -282,17 +303,32 @@ struct Bailian: Sendable {
         if first.status == 429 {
             try await Task.sleep(for: rateLimitDelay)
             let second = try await send(request, model: model)
-            guard (200..<300).contains(second.status) else {
-                log("api_error status=\(second.status) body=\(String(decoding: second.data, as: UTF8.self))")
-                throw VoiceError.service(second.status)
-            }
-            return second.data
+            return try verifiedBody(from: second)
         }
-        guard (200..<300).contains(first.status) else {
-            log("api_error status=\(first.status) body=\(String(decoding: first.data, as: UTF8.self))")
-            throw VoiceError.service(first.status)
+        return try verifiedBody(from: first)
+    }
+
+    private func verifiedBody(from response: (data: Data, status: Int)) throws -> Data {
+        guard (200..<300).contains(response.status) else {
+            let code = Self.sanitizedErrorCode(from: response.data)
+            let suffix = code.map { " code=\($0)" } ?? ""
+            log("api_error status=\(response.status)\(suffix)")
+            throw VoiceError.service(response.status)
         }
-        return first.data
+        return response.data
+    }
+
+    static func sanitizedErrorCode(from data: Data) -> String? {
+        struct Envelope: Decodable {
+            struct Detail: Decodable { let code: String? }
+            let code: String?
+            let error: Detail?
+        }
+        guard let decoded = try? JSONDecoder().decode(Envelope.self, from: data),
+              let raw = (decoded.error?.code ?? decoded.code)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        let safe = raw.prefix(64).filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" || $0 == ".") }
+        return safe.isEmpty ? nil : String(safe)
     }
 
     private func send(_ request: URLRequest, model: String) async throws -> (data: Data, status: Int) {
@@ -376,6 +412,24 @@ struct Bailian: Sendable {
             newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
         ) {
             completionHandler(nil)
+        }
+    }
+
+    private final class HTTPSOnlyRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+        ) {
+            guard let url = request.url,
+                  url.scheme?.lowercased() == "https",
+                  url.user == nil,
+                  url.password == nil else {
+                completionHandler(nil)
+                return
+            }
+            var sanitized = request
+            sanitized.setValue(nil, forHTTPHeaderField: "Authorization")
+            completionHandler(sanitized)
         }
     }
 }

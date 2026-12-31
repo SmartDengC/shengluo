@@ -49,7 +49,7 @@ enum TextLookup: Equatable, Sendable {
     static func parse(_ raw: String) throws -> TextLookup {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw VoiceError.emptyResponse }
-        let json = extractJSON(from: trimmed)
+        let json = JSONExtraction.object(from: trimmed)
         guard let data = json.data(using: .utf8),
               let payload = try? JSONDecoder().decode(Payload.self, from: data) else {
             throw VoiceError.invalidResponse
@@ -82,30 +82,10 @@ enum TextLookup: Equatable, Sendable {
         case "translation":
             let text = payload.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !text.isEmpty else { throw VoiceError.emptyResponse }
-            let notes = (payload.notes ?? []).compactMap { note -> HistoryOptimization.Note? in
-                let from = note.from?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let to = note.to?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let reason = note.reason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                guard !from.isEmpty || !to.isEmpty else { return nil }
-                return HistoryOptimization.Note(from: from, to: to, reason: reason)
-            }
-            return .translation(HistoryOptimization(text: text, notes: notes))
+            return .translation(HistoryOptimization(text: text, notes: JSONExtraction.notes(from: payload.notes)))
         default:
             throw VoiceError.invalidResponse
         }
-    }
-
-    private static func extractJSON(from text: String) -> String {
-        var body = text
-        if body.hasPrefix("```") {
-            body = String(body.drop(while: { $0 != "\n" }).dropFirst())
-            if let end = body.range(of: "```") { body = String(body[..<end.lowerBound]) }
-            body = body.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        if let start = body.firstIndex(of: "{"), let end = body.lastIndex(of: "}") {
-            return String(body[start...end])
-        }
-        return body
     }
 
     private struct Payload: Decodable {
@@ -117,18 +97,12 @@ enum TextLookup: Equatable, Sendable {
         var senses: [SensePayload]?
         var collocations: [String]?
         var text: String?
-        var notes: [NotePayload]?
+        var notes: [JSONExtraction.NotePayload]?
 
         struct SensePayload: Decodable {
             var pos: String?
             var gloss: String?
             var examples: [String]?
-        }
-
-        struct NotePayload: Decodable {
-            var from: String?
-            var to: String?
-            var reason: String?
         }
     }
 }

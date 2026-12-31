@@ -221,6 +221,67 @@ final class HistoryAndPreferencesTests: XCTestCase {
                        Bailian.SpeechVoice(id: "longanfengyue_v3.1", languageHint: "ja"))
     }
 
+    func testPrepareRecordingDataBoostsQuietWAVAndDetectsSilence() {
+        let silent = makePCM16WAV(samples: Array(repeating: Int16(0), count: 1600), includeJunk: true)
+        XCTAssertEqual(HistoryTranslationPlayback.prepareRecordingData(silent), .silent)
+
+        // Quiet speech (~ -42 dBFS) with a single spike should be boosted without modifying the original.
+        var quietSamples = (0..<1600).map { Int16(sin(Double($0) * 0.12) * 320.0) }
+        quietSamples[400] = 3200
+        let quiet = makePCM16WAV(samples: quietSamples, includeJunk: true)
+        guard case .ready(let boosted, let gain) = HistoryTranslationPlayback.prepareRecordingData(quiet) else {
+            return XCTFail("Expected quiet WAV to be normalized.")
+        }
+        XCTAssertGreaterThan(gain, 10.0)
+        XCTAssertLessThanOrEqual(gain, 16.0)
+        XCTAssertEqual(boosted.count, quiet.count)
+        XCTAssertNotEqual(boosted, quiet)
+
+        // Already loud recording stays untouched.
+        let loudSamples = (0..<1600).map { Int16(sin(Double($0) * 0.12) * 12_000.0) }
+        let loud = makePCM16WAV(samples: loudSamples, includeJunk: false)
+        guard case .ready(let untouched, let loudGain) = HistoryTranslationPlayback.prepareRecordingData(loud) else {
+            return XCTFail("Expected loud WAV to stay playable.")
+        }
+        XCTAssertEqual(loudGain, 1.0)
+        XCTAssertEqual(untouched, loud)
+    }
+
+    private func makePCM16WAV(samples: [Int16], includeJunk: Bool) -> Data {
+        func u16(_ v: UInt16) -> Data { Data([UInt8(truncatingIfNeeded: v), UInt8(truncatingIfNeeded: v >> 8)]) }
+        func u32(_ v: UInt32) -> Data {
+            Data([
+                UInt8(truncatingIfNeeded: v),
+                UInt8(truncatingIfNeeded: v >> 8),
+                UInt8(truncatingIfNeeded: v >> 16),
+                UInt8(truncatingIfNeeded: v >> 24)
+            ])
+        }
+        var pcm = Data(capacity: samples.count * 2)
+        for sample in samples { pcm.append(u16(UInt16(bitPattern: sample))) }
+        var body = Data("WAVE".utf8)
+        if includeJunk {
+            body.append(Data("JUNK".utf8))
+            body.append(u32(4))
+            body.append(Data([0, 0, 0, 0]))
+        }
+        body.append(Data("fmt ".utf8))
+        body.append(u32(16))
+        body.append(u16(1))       // PCM
+        body.append(u16(1))       // mono
+        body.append(u32(16_000))  // sample rate
+        body.append(u32(32_000))  // byte rate
+        body.append(u16(2))       // block align
+        body.append(u16(16))      // bits per sample
+        body.append(Data("data".utf8))
+        body.append(u32(UInt32(pcm.count)))
+        body.append(pcm)
+        var wav = Data("RIFF".utf8)
+        wav.append(u32(UInt32(body.count)))
+        wav.append(body)
+        return wav
+    }
+
     private var request: VoiceRequest {
         VoiceRequest(action: .dictate, smart: true, language: .english, languageHint: nil,
                      style: TextStyle(), selection: nil, readOnly: false)

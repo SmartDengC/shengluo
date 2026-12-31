@@ -300,6 +300,75 @@ final class BailianTests: XCTestCase {
         XCTAssertTrue(messages[1][0]["content"]?.contains("回答用户口述的问题") == true)
     }
 
+    func testEndpointRejectsUntrustedOrMalformedHosts() {
+        XCTAssertEqual(
+            Bailian.endpoint(for: "ws-123")?.absoluteString,
+            "https://ws-123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions"
+        )
+        XCTAssertEqual(
+            Bailian.endpoint(for: "dashscope.aliyuncs.com")?.absoluteString,
+            "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+        )
+        XCTAssertNil(Bailian.endpoint(for: "evil.com"))
+        XCTAssertNil(Bailian.endpoint(for: "user@dashscope.aliyuncs.com"))
+        XCTAssertNil(Bailian.endpoint(for: "dashscope.aliyuncs.com/path#"))
+        XCTAssertNil(Bailian.endpoint(for: "dashscope.aliyuncs.com:8443"))
+        XCTAssertNil(Bailian.endpoint(for: "https://dashscope.aliyuncs.com"))
+        XCTAssertNil(Bailian.endpoint(for: "notaliyuncs.com"))
+    }
+
+    func testErrorLoggingRedactsResponseBodyAndKeepsSafeCode() async throws {
+        final class LogBuffer: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [String] = []
+            func append(_ line: String) {
+                lock.lock()
+                items.append(line)
+                lock.unlock()
+            }
+            var lines: [String] {
+                lock.lock()
+                defer { lock.unlock() }
+                return items
+            }
+        }
+        let logged = LogBuffer()
+        let secret = "sensitive-user-transcript-123"
+        let body = Data(#"{"error":{"code":"InvalidApiKey","message":"\#(secret)"}}"#.utf8)
+        let stub = Stub(statuses: [401], bodies: [body])
+        let client = try Bailian(workspace: "workspace", apiKey: "test-key", log: { logged.append($0) }) {
+            try await stub.respond(to: $0)
+        }
+        do {
+            try await client.checkConnection()
+            XCTFail("expected 401")
+        } catch VoiceError.service(401) {
+            let lines = logged.lines
+            let errorLines = lines.filter { $0.contains("api_error") }
+            XCTAssertEqual(errorLines, ["api_error status=401 code=InvalidApiKey"])
+            XCTAssertFalse(lines.joined(separator: "\n").contains(secret))
+        }
+    }
+
+    func testSpeechSynthesizeRejectsNonHTTPSAudioScheme() async throws {
+        let stub = Stub(statuses: [200], bodies: [
+            Data(#"{"output":{"audio":{"url":"file:///etc/passwd"},"finish_reason":"stop"}}"#.utf8)
+        ])
+        let client = try Bailian(workspace: "workspace", apiKey: "test-key", log: { _ in },
+                                 transport: { try await stub.respond(to: $0) },
+                                 download: { _ in
+                                     XCTFail("download must not run for file:// URL")
+                                     throw VoiceError.audioDownload
+                                 })
+        do {
+            _ = try await client.synthesize("你好", language: "zh-CN")
+            XCTFail("expected audioDownload error")
+        } catch VoiceError.audioDownload {
+            let requests = await stub.requests
+            XCTAssertEqual(requests.count, 1)
+        }
+    }
+
     private func payload(_ request: URLRequest) throws -> [String: Any] {
         let bytes = try XCTUnwrap(request.httpBody)
         return try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])

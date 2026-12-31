@@ -169,6 +169,7 @@ final class VoiceController: ObservableObject {
         hotKeys.stop()
         if let activationObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)
+            self.activationObserver = nil
         }
     }
 
@@ -239,11 +240,6 @@ final class VoiceController: ObservableObject {
 
         let initialCapture = InputTarget.capture(includeReadOnly: action == .rewrite, logFailures: action != .ask,
                                                  trace: inputTrace)
-        if case .protected = initialCapture {
-            showProtectedInput()
-            return
-        }
-
         let captured: InputTarget?
         switch initialCapture {
         case .protected:

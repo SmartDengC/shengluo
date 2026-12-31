@@ -22,6 +22,81 @@ enum AdaptivePalette {
     static let translate = color(light: (0.04, 0.46, 0.48), dark: (0.34, 0.82, 0.82))
     static let rewrite = color(light: (0.68, 0.34, 0.02), dark: (1.0, 0.68, 0.25))
     static let ask = color(light: (0.28, 0.24, 0.74), dark: (0.60, 0.58, 1.0))
+
+    static let sidebarBackground = color(light: (0.945, 0.948, 0.956), dark: (0.118, 0.122, 0.136))
+    static let detailBackground = color(light: (0.972, 0.974, 0.980), dark: (0.092, 0.096, 0.110))
+    static let cardBackground = color(light: (1.0, 1.0, 1.0), dark: (0.138, 0.143, 0.162))
+    static let cardBorder = color(light: (0.0, 0.0, 0.0), dark: (1.0, 1.0, 1.0))
+    static let sidebarSelection = color(light: (0.875, 0.892, 0.925), dark: (0.220, 0.232, 0.268))
+}
+
+/// Shared obsidian-glass surface tokens for the floating voice capsule and result cards.
+enum FloatingPalette {
+    static let shadowPadding: CGFloat = 28
+    static let surfaceTop = Color(red: 0.080, green: 0.092, blue: 0.130)
+    static let surfaceBottom = Color(red: 0.028, green: 0.035, blue: 0.055)
+    static let cardSurface = Color(red: 0.075, green: 0.084, blue: 0.110)
+
+    static func accent(for action: VoiceAction?) -> Color {
+        switch action {
+        case .translate: Color(red: 0.23, green: 0.51, blue: 0.96)   // Sapphire blue
+        case .rewrite: Color(red: 0.96, green: 0.62, blue: 0.04)     // Warm amber
+        case .ask: Color(red: 0.55, green: 0.36, blue: 0.96)         // Nebula violet
+        case .dictate, .none: Color(red: 0.18, green: 0.90, blue: 0.74) // Jade-mint signature
+        }
+    }
+
+    static func secondaryAccent(for action: VoiceAction?) -> Color {
+        switch action {
+        case .translate: Color(red: 0.13, green: 0.83, blue: 0.93)   // Electric cyan
+        case .rewrite: Color(red: 0.98, green: 0.45, blue: 0.09)     // Tangerine
+        case .ask: Color(red: 0.93, green: 0.28, blue: 0.60)         // Magenta glow
+        case .dictate, .none: Color(red: 0.22, green: 0.74, blue: 0.97) // Sky cyan
+        }
+    }
+}
+
+/// Subtle elevated container matching native macOS Settings aesthetics in both Light and Dark Mode.
+struct SettingsCard<Content: View>: View {
+    var padding: CGFloat = 14
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(padding)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(AdaptivePalette.cardBackground)
+                .shadow(color: .black.opacity(0.045), radius: 3, y: 1)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(AdaptivePalette.cardBorder.opacity(0.075), lineWidth: 0.75)
+        }
+    }
+}
+
+/// Tactile micro-scale feedback for borderless circular and pill buttons.
+struct PressScaleButtonStyle: ButtonStyle {
+    var pressedScale: CGFloat = 0.93
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? pressedScale : 1.0)
+            .opacity(configuration.isPressed ? 0.90 : 1.0)
+            .animation(.easeOut(duration: 0.11), value: configuration.isPressed)
+    }
+}
+
+@MainActor
+@discardableResult
+func copyText(_ text: String) -> Bool {
+    let clipboard = NSPasteboard.general
+    clipboard.clearContents()
+    return clipboard.setString(text, forType: .string)
 }
 
 /// Lightweight status capsule with a colored dot and concise text label.

@@ -22,6 +22,11 @@
 		644DCCA71A0241EDB6DECB22 /* KeyboardHostBundleID in Frameworks */ = {isa = PBXBuildFile; productRef = F20145EDF47D413894CE2E91 /* KeyboardHostBundleID */; };
 		65F655F052D8CE4E89F172CC /* IOSCredential.swift in Sources */ = {isa = PBXBuildFile; fileRef = F78CA15A05880959FFC629CF /* IOSCredential.swift */; };
 		6DC052B251923BEF36B84E41 /* IOSVoiceController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8A2BC0A3EBA337E1A78328F /* IOSVoiceController.swift */; };
+		A1B2C3D40001000000000001 /* IOSVoiceController+KeyboardSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40001000000000002 /* IOSVoiceController+KeyboardSession.swift */; };
+		A1B2C3D40001000000000003 /* IOSVoiceController+Playback.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40001000000000004 /* IOSVoiceController+Playback.swift */; };
+		A1B2C3D40001000000000005 /* VoiceLookupResultView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40001000000000006 /* VoiceLookupResultView.swift */; };
+		A1B2C3D40001000000000007 /* KeyboardLanguagePickerOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40001000000000008 /* KeyboardLanguagePickerOverlay.swift */; };
+		A1B2C3D40001000000000009 /* KeyboardEnglishLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4000100000000000A /* KeyboardEnglishLayout.swift */; };
 		774FFE1403E9D307968F97CF /* Prompts in Resources */ = {isa = PBXBuildFile; fileRef = E838DE46297CB0839D1874B8 /* Prompts */; };
 		882044FF861DD0DB45B51192 /* PromptLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A8846AA8AF9974B9566912F /* PromptLibrary.swift */; };
 		882D8A5E62AEEE01A2F3AF46 /* VoiceOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2497ECD346DF006CA520ACE2 /* VoiceOptions.swift */; };
@@ -100,6 +105,11 @@
 		8D5F02B13C9E507BA2D4F123 /* HistoryOptimizeSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = HistoryOptimizeSession.swift; path = ../Sources/HistoryOptimizeSession.swift; sourceTree = SOURCE_ROOT; };
 		B08C35E46FC183AED5072456 /* HistoryOptimizeSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = HistoryOptimizeSheet.swift; path = ShengluoIOS/HistoryOptimizeSheet.swift; sourceTree = SOURCE_ROOT; };
 		C8A2BC0A3EBA337E1A78328F /* IOSVoiceController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = IOSVoiceController.swift; path = ShengluoIOS/IOSVoiceController.swift; sourceTree = SOURCE_ROOT; };
+		A1B2C3D40001000000000002 /* IOSVoiceController+KeyboardSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IOSVoiceController+KeyboardSession.swift"; path = "ShengluoIOS/IOSVoiceController+KeyboardSession.swift"; sourceTree = SOURCE_ROOT; };
+		A1B2C3D40001000000000004 /* IOSVoiceController+Playback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IOSVoiceController+Playback.swift"; path = "ShengluoIOS/IOSVoiceController+Playback.swift"; sourceTree = SOURCE_ROOT; };
+		A1B2C3D40001000000000006 /* VoiceLookupResultView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = VoiceLookupResultView.swift; path = ShengluoIOS/VoiceLookupResultView.swift; sourceTree = SOURCE_ROOT; };
+		A1B2C3D40001000000000008 /* KeyboardLanguagePickerOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KeyboardLanguagePickerOverlay.swift; path = ShengluoKeyboard/KeyboardLanguagePickerOverlay.swift; sourceTree = SOURCE_ROOT; };
+		A1B2C3D4000100000000000A /* KeyboardEnglishLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KeyboardEnglishLayout.swift; path = ShengluoKeyboard/KeyboardEnglishLayout.swift; sourceTree = SOURCE_ROOT; };
 		CEB58B30EE9FF4CEF4E76448 /* Dictionary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Dictionary.swift; path = ../Sources/Dictionary.swift; sourceTree = SOURCE_ROOT; };
 		DFC479057BAEFE54A6E706D1 /* Bailian.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Bailian.swift; path = ../Sources/Bailian.swift; sourceTree = SOURCE_ROOT; };
 		E4F4F5E4CCD41B69E9BA4D59 /* IOSSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = IOSSettingsView.swift; path = ShengluoIOS/IOSSettingsView.swift; sourceTree = SOURCE_ROOT; };
@@ -143,7 +153,10 @@
 				B4AAAEB5A974E3295275C07D /* ShengluoIOSApp.swift */,
 				B19A6C5F864BFB79C9FBC78C /* IOSRecording.swift */,
 				C8A2BC0A3EBA337E1A78328F /* IOSVoiceController.swift */,
+				A1B2C3D40001000000000002 /* IOSVoiceController+KeyboardSession.swift */,
+				A1B2C3D40001000000000004 /* IOSVoiceController+Playback.swift */,
 				982101FF4CC5C4053313A959 /* VoiceHomeView.swift */,
+				A1B2C3D40001000000000006 /* VoiceLookupResultView.swift */,
 				B03F29ED684B4574860CEA33 /* VoiceAnswerView.swift */,
 				A403AC9F5AB0492537FCF80C /* HistoryView.swift */,
 				B08C35E46FC183AED5072456 /* HistoryOptimizeSheet.swift */,
@@ -161,6 +174,8 @@
 			children = (
 				3F61EC2F08FB2F1A82B39BC6 /* KeyboardViewController.swift */,
 				5CE8B5899E9AA54830BF602D /* KeyboardRootView.swift */,
+				A1B2C3D40001000000000008 /* KeyboardLanguagePickerOverlay.swift */,
+				A1B2C3D4000100000000000A /* KeyboardEnglishLayout.swift */,
 				F129EFEE4AAE45FE90F5145D /* KeyboardMicrophone.swift */,
 				C0EEA5128E13453087440D1A /* KeyboardMicrophone.html */,
 				41997B523EFD2630B353AF12 /* Info.plist */,
@@ -327,6 +342,8 @@
 				C251AB692E93A6BA3A6C4A8E /* KeyboardViewController.swift in Sources */,
 				AFD7613837AF4459B1E9332E /* KeyboardMicrophone.swift in Sources */,
 				EA8CCC70EBEDB2C2B99FE9D3 /* KeyboardRootView.swift in Sources */,
+				A1B2C3D40001000000000007 /* KeyboardLanguagePickerOverlay.swift in Sources */,
+				A1B2C3D40001000000000009 /* KeyboardEnglishLayout.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -349,7 +366,10 @@
 				DC7B29A9E545B36117C23427 /* ShengluoIOSApp.swift in Sources */,
 				5B65C354B1D444D0F315822D /* IOSRecording.swift in Sources */,
 				6DC052B251923BEF36B84E41 /* IOSVoiceController.swift in Sources */,
+				A1B2C3D40001000000000001 /* IOSVoiceController+KeyboardSession.swift in Sources */,
+				A1B2C3D40001000000000003 /* IOSVoiceController+Playback.swift in Sources */,
 				CF7DF829F695DE21DA9CAA09 /* VoiceHomeView.swift in Sources */,
+				A1B2C3D40001000000000005 /* VoiceLookupResultView.swift in Sources */,
 				D01E877E35ADC43AB9B2CD78 /* VoiceAnswerView.swift in Sources */,
 				02A25BE593D6AC0931DECFA9 /* HistoryView.swift in Sources */,
 				C19D46F570D294BFE6183567 /* HistoryOptimizeSheet.swift in Sources */,
