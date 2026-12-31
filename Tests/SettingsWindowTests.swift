@@ -35,4 +35,26 @@ final class SettingsWindowTests: XCTestCase {
         XCTAssertTrue(window.isVisible)
         XCTAssertEqual(app.activationPolicy(), .regular)
     }
+
+    func testShouldDismissPanelMatchesOutsideClicksOnly() {
+        let panelFrame = NSRect(x: 100, y: 100, width: 520, height: 180)
+        let panel = NSPanel(contentRect: panelFrame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let otherWindow = NSWindow(contentRect: NSRect(x: 700, y: 100, width: 200, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+        let menuWindow = NSWindow(contentRect: NSRect(x: 700, y: 100, width: 120, height: 120), styleMask: [.borderless], backing: .buffered, defer: false)
+        menuWindow.level = .popUpMenu
+        let statusWindow = NSWindow(contentRect: NSRect(x: 900, y: 900, width: 24, height: 24), styleMask: [.borderless], backing: .buffered, defer: false)
+
+        // Clicks inside panel frame or on the panel itself keep the result visible.
+        XCTAssertFalse(ShengluoApp.shouldDismissPanel(at: NSPoint(x: 200, y: 160), panelFrame: panelFrame, panel: panel, eventWindow: panel))
+        XCTAssertFalse(ShengluoApp.shouldDismissPanel(at: NSPoint(x: 200, y: 160), panelFrame: panelFrame, panel: panel, eventWindow: nil))
+        XCTAssertFalse(ShengluoApp.shouldDismissPanel(at: NSPoint(x: 720, y: 150), panelFrame: panelFrame, panel: panel, eventWindow: panel))
+
+        // Context menus and status bar icon clicks should not prematurely dismiss.
+        XCTAssertFalse(ShengluoApp.shouldDismissPanel(at: NSPoint(x: 720, y: 150), panelFrame: panelFrame, panel: panel, eventWindow: menuWindow))
+        XCTAssertFalse(ShengluoApp.shouldDismissPanel(at: NSPoint(x: 910, y: 910), panelFrame: panelFrame, panel: panel, eventWindow: statusWindow, ignoredWindow: statusWindow))
+
+        // Outside clicks in another app (nil window) or another app window dismiss.
+        XCTAssertTrue(ShengluoApp.shouldDismissPanel(at: NSPoint(x: 720, y: 150), panelFrame: panelFrame, panel: panel, eventWindow: nil))
+        XCTAssertTrue(ShengluoApp.shouldDismissPanel(at: NSPoint(x: 720, y: 150), panelFrame: panelFrame, panel: panel, eventWindow: otherWindow))
+    }
 }

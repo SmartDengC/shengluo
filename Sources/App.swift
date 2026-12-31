@@ -22,6 +22,8 @@ final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var panel: NSPanel?
     private var settingsWindow: NSWindow?
     private var presentationSubscription: AnyCancellable?
+    private var globalClickMonitor: Any?
+    private var localClickMonitor: Any?
     private var hideTask: Task<Void, Never>?
     private var cleanupTask: Task<Void, Never>?
 
@@ -46,6 +48,7 @@ final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        removeOutsideClickMonitors()
         hideTask?.cancel()
         cleanupTask?.cancel()
         controller.shutdown()
@@ -172,6 +175,7 @@ final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if case .busy(_, _, .some) = state { recording = true }
         updateIcon(recording: recording)
         if case .idle = state {
+            removeOutsideClickMonitors()
             let wasVisible = panel?.isVisible == true
             panel?.orderOut(nil)
             panel?.contentView = nil
@@ -204,12 +208,7 @@ final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             selectLanguage: { [weak self] in self?.controller.selectRecordingLanguage($0) },
             finish: { [weak self] in self?.controller.finishActiveRecording() },
             close: { [weak self] in
-                guard let self else { return }
-                if case .menuResult = self.controller.presentation {
-                    self.display(.idle, trigger: "close")
-                } else {
-                    self.controller.dismiss()
-                }
+                self?.closeVisibleResult(trigger: "close")
             },
             retry: { [weak self] in self?.controller.retryResult() },
             replace: { [weak self] in self?.controller.confirmReplacement() },
@@ -228,13 +227,15 @@ final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         window.orderFrontRegardless()
         switch state {
         case .result(let result):
+            installOutsideClickMonitors()
             Diagnostics.record("result_panel_shown trigger=\(trigger) reason=\(result.diagnosticReason)",
                                trace: result.diagnosticTrace)
         case .busy(_, _, let started):
+            removeOutsideClickMonitors()
             let kind = started == nil ? "processing" : "recording"
             Diagnostics.record("voice_panel_shown trigger=\(trigger) kind=\(kind)", trace: controller.inputTrace)
         case .idle, .menuResult:
-            break
+            removeOutsideClickMonitors()
         }
 
         if case .result(let result) = state, result.text == nil, result.retryTitle == nil, !result.needsSetup {
@@ -244,6 +245,75 @@ final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 self?.controller.dismiss()
             }
         }
+    }
+
+    private func closeVisibleResult(trigger: String) {
+        removeOutsideClickMonitors()
+        if case .menuResult = controller.presentation {
+            display(.idle, trigger: trigger)
+        } else {
+            controller.dismiss()
+        }
+    }
+
+    private func installOutsideClickMonitors() {
+        let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        if globalClickMonitor == nil {
+            globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+                let point = event.locationInWindow
+                MainActor.assumeIsolated {
+                    self?.handleOutsideClick(screenPoint: point, eventWindow: nil)
+                }
+            }
+        }
+        if localClickMonitor == nil {
+            localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+                let window = event.window
+                let point = window.map { $0.convertPoint(toScreen: event.locationInWindow) } ?? event.locationInWindow
+                self?.handleOutsideClick(screenPoint: point, eventWindow: window)
+                return event
+            }
+        }
+    }
+
+    private func removeOutsideClickMonitors() {
+        if let globalClickMonitor {
+            NSEvent.removeMonitor(globalClickMonitor)
+            self.globalClickMonitor = nil
+        }
+        if let localClickMonitor {
+            NSEvent.removeMonitor(localClickMonitor)
+            self.localClickMonitor = nil
+        }
+    }
+
+    private func handleOutsideClick(screenPoint: NSPoint, eventWindow: NSWindow?) {
+        guard let panel, panel.isVisible else { return }
+        if !Self.shouldDismissPanel(
+            at: screenPoint,
+            panelFrame: panel.frame,
+            panel: panel,
+            eventWindow: eventWindow,
+            ignoredWindow: statusItem?.button?.window
+        ) {
+            return
+        }
+        Diagnostics.record("result_panel_outside_click", trace: controller.inputTrace)
+        closeVisibleResult(trigger: "outside_click")
+    }
+
+    static func shouldDismissPanel(
+        at screenPoint: NSPoint,
+        panelFrame: NSRect,
+        panel: NSWindow?,
+        eventWindow: NSWindow?,
+        ignoredWindow: NSWindow? = nil
+    ) -> Bool {
+        if let eventWindow {
+            if eventWindow === panel || eventWindow === ignoredWindow { return false }
+            if eventWindow.level == .popUpMenu { return false }
+        }
+        return !panelFrame.contains(screenPoint)
     }
 
     private func updateIcon(recording: Bool) {
