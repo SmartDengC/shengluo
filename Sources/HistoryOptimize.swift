@@ -8,6 +8,7 @@ struct HistoryOptimizeSheet: View {
     let client: () throws -> Bailian
     let onClose: () -> Void
     @State private var copied = false
+    @State private var copiedTask: Task<Void, Never>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -161,8 +162,10 @@ struct HistoryOptimizeSheet: View {
                     if let text = session.result?.text, copyText(text) {
                         copied = true
                         session.notice = "已复制优化稿。"
-                        Task {
+                        copiedTask?.cancel()
+                        copiedTask = Task {
                             try? await Task.sleep(for: .seconds(1.5))
+                            guard !Task.isCancelled else { return }
                             copied = false
                         }
                     }
@@ -186,6 +189,7 @@ struct HistoryOptimizeSheet: View {
         .frame(width: 560, height: 520)
         .onAppear { session.start() }
         .onDisappear {
+            copiedTask?.cancel()
             playback.stop()
             session.cancel()
         }

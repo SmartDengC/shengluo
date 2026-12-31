@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 #endif
 
-private struct LanguagePillFrameKey: PreferenceKey {
+struct LanguagePillFrameKey: PreferenceKey {
     static let defaultValue: [TranslationLanguage: CGRect] = [:]
 
     static func reduce(value: inout [TranslationLanguage: CGRect], nextValue: () -> [TranslationLanguage: CGRect]) {
@@ -64,18 +64,18 @@ struct KeyboardRootView: View {
     private enum VoiceMode { case dictate, translate }
 
     @ObservedObject var model: KeyboardViewModel
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorScheme) var colorScheme
     @Environment(\.openURL) private var openURL
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
     @State private var voiceMode: VoiceMode = .dictate
-    @State private var isShifted = false
-    @State private var isCapsLocked = false
-    @State private var showNumbers = false
-    @State private var lastShiftTap: Date = .distantPast
+    @State var isShifted = false
+    @State var isCapsLocked = false
+    @State var showNumbers = false
+    @State var lastShiftTap: Date = .distantPast
     @State private var isPressingMic = false
     @State private var micMoved = false
-    @State private var isLanguagePickerVisible: Bool
-    @State private var hoveredLanguage: TranslationLanguage?
+    @State var isLanguagePickerVisible: Bool
+    @State var hoveredLanguage: TranslationLanguage?
     @State private var pressOrigin: CGPoint?
     @State private var dragLocation: CGPoint?
     @State private var hasMovedUpInPicker = false
@@ -129,37 +129,22 @@ struct KeyboardRootView: View {
         _hoveredLanguage = State(initialValue: initialHoveredLanguage)
     }
 
-    private var keyboardPage: KeyboardPage { model.keyboardPage }
+    var keyboardPage: KeyboardPage { model.keyboardPage }
 
-    private var isDark: Bool { colorScheme == .dark }
-    private var primarySurface: Color {
+    var isDark: Bool { colorScheme == .dark }
+    var primarySurface: Color {
         isDark ? Color(red: 0.16, green: 0.22, blue: 0.23) : .white.opacity(0.85)
     }
-    private var secondarySurface: Color {
-        accentSurface
-    }
-    private var activeSegmentSurface: Color {
-        accent.opacity(isDark ? 0.24 : 0.14)
-    }
-    private var micFill: Color {
-        Color(red: 0.07, green: 0.33, blue: 0.30)
-    }
-    private var micForeground: Color {
-        .white
-    }
-    private var accent: Color {
+    var secondarySurface: Color { accentSurface }
+    var activeSegmentSurface: Color { accent.opacity(isDark ? 0.24 : 0.14) }
+    var micFill: Color { Color(red: 0.07, green: 0.33, blue: 0.30) }
+    var micForeground: Color { .white }
+    var accent: Color {
         isDark ? Color(red: 0.60, green: 0.88, blue: 0.81) : Color(red: 0.06, green: 0.35, blue: 0.32)
     }
-    private var accentSurface: Color {
-        accent.opacity(isDark ? 0.13 : 0.09)
-    }
-    private var hairline: Color {
-        accent.opacity(isDark ? 0.18 : 0.12)
-    }
-
-    private var pickerLanguages: [TranslationLanguage] {
-        Array(model.targetLanguages.prefix(4))
-    }
+    var accentSurface: Color { accent.opacity(isDark ? 0.13 : 0.09) }
+    var hairline: Color { accent.opacity(isDark ? 0.18 : 0.12) }
+    var pickerLanguages: [TranslationLanguage] { Array(model.targetLanguages.prefix(4)) }
 
     var body: some View {
         ZStack {
@@ -305,18 +290,6 @@ struct KeyboardRootView: View {
         switch model.selectedLanguage {
         case .english: "EN"
         case .chinese: "中"
-        case .japanese: "JA"
-        case .korean: "KO"
-        case .french: "FR"
-        case .german: "DE"
-        case .spanish: "ES"
-        }
-    }
-
-    private func pickerLanguageCode(for language: TranslationLanguage) -> String {
-        switch language {
-        case .english: "EN"
-        case .chinese: "ZH"
         case .japanese: "JA"
         case .korean: "KO"
         case .french: "FR"
@@ -614,173 +587,6 @@ struct KeyboardRootView: View {
         #endif
     }
 
-    private var languagePickerOverlay: some View {
-        VStack(spacing: 0) {
-            pickerStatusHeader
-                .padding(.top, 10)
-
-            HStack(spacing: pickerLanguages.count >= 4 ? 8 : 12) {
-                ForEach(pickerLanguages) { language in
-                    languageCard(for: language)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-
-            Spacer(minLength: 16)
-
-            pickerCancelPill
-                .padding(.bottom, 16)
-        }
-        .frame(maxWidth: 560, maxHeight: .infinity)
-        .allowsHitTesting(false)
-    }
-
-    private var pickerStatusHeader: some View {
-        Group {
-            if let language = hoveredLanguage {
-                HStack(spacing: 5) {
-                    Image(systemName: "mic.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text("松开翻译为 \(language.title)")
-                        .font(.footnote.weight(.semibold))
-                }
-                .foregroundStyle(accent)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-                .background(accentSurface, in: Capsule())
-                .overlay {
-                    Capsule()
-                        .strokeBorder(accent.opacity(isDark ? 0.28 : 0.18), lineWidth: 0.75)
-                }
-            } else {
-                HStack(spacing: 5) {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text("上滑选择翻译语言")
-                        .font(.footnote.weight(.medium))
-                }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-            }
-        }
-        .frame(minHeight: 28)
-    }
-
-    private func languageCard(for language: TranslationLanguage) -> some View {
-        let isSelected = hoveredLanguage == language
-        let hasOtherSelection = hoveredLanguage != nil && !isSelected
-        let isCurrentDefault = model.selectedLanguage == language
-        let cardGradient: LinearGradient = if isSelected {
-            LinearGradient(
-                colors: isDark
-                    ? [Color(red: 0.12, green: 0.46, blue: 0.41), Color(red: 0.07, green: 0.34, blue: 0.31)]
-                    : [Color(red: 0.09, green: 0.39, blue: 0.35), Color(red: 0.05, green: 0.29, blue: 0.27)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        } else {
-            LinearGradient(
-                colors: [
-                    isDark ? Color(red: 0.18, green: 0.24, blue: 0.25) : Color.white.opacity(0.94),
-                    isDark ? Color(red: 0.16, green: 0.22, blue: 0.23) : Color.white.opacity(0.90)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-
-        return VStack(spacing: 3) {
-            Text(language.title)
-                .font(pickerLanguages.count >= 4 ? .subheadline.weight(.semibold) : .body.weight(.semibold))
-                .foregroundStyle(isSelected ? .white : .primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-
-            HStack(spacing: 4) {
-                if isCurrentDefault && !isSelected {
-                    Circle()
-                        .fill(accent)
-                        .frame(width: 4.5, height: 4.5)
-                }
-                Text(pickerLanguageCode(for: language))
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .tracking(0.6)
-                    .foregroundStyle(
-                        isSelected
-                            ? Color.white.opacity(0.82)
-                            : (isCurrentDefault ? accent : .secondary)
-                    )
-            }
-        }
-        .frame(maxWidth: pickerLanguages.count <= 2 ? 156 : .infinity)
-        .frame(height: 64)
-        .padding(.horizontal, pickerLanguages.count >= 4 ? 6 : 12)
-        .background {
-            GeometryReader { proxy in
-                Color.clear.preference(
-                    key: LanguagePillFrameKey.self,
-                    value: [language: proxy.frame(in: .named("keyboardSurface"))]
-                )
-            }
-        }
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(cardGradient)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(
-                    isSelected
-                        ? (isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.06))
-                        : (isCurrentDefault ? accent.opacity(isDark ? 0.35 : 0.24) : hairline),
-                    lineWidth: isSelected ? 0.75 : 0.75
-                )
-        }
-        .shadow(
-            color: isSelected
-                ? micFill.opacity(isDark ? 0.42 : 0.30)
-                : Color.black.opacity(isDark ? 0.20 : 0.06),
-            radius: isSelected ? 14 : 6,
-            y: isSelected ? 6 : 2
-        )
-        .scaleEffect(isSelected ? (reduceMotion ? 1.0 : 1.06) : (hasOtherSelection ? 0.96 : 1.0))
-        .offset(y: isSelected && !reduceMotion ? -5 : 0)
-        .opacity(hasOtherSelection ? 0.72 : 1.0)
-    }
-
-    private var pickerCancelPill: some View {
-        let isCancelActive = hoveredLanguage == nil
-        let labelColor: Color = isCancelActive ? .primary.opacity(0.78) : .secondary.opacity(0.75)
-        let fillColor: Color = if isCancelActive {
-            isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.06)
-        } else {
-            isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.03)
-        }
-        let strokeColor: Color = if isCancelActive {
-            isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.07)
-        } else {
-            .clear
-        }
-
-        return HStack(spacing: 6) {
-            Image(systemName: "xmark")
-                .font(.system(size: 12, weight: .semibold))
-            Text(isCancelActive ? "松开取消" : "滑回此处取消")
-                .font(.footnote.weight(.medium))
-        }
-        .foregroundStyle(labelColor)
-        .padding(.horizontal, 18)
-        .frame(height: 40)
-        .background(fillColor, in: Capsule())
-        .overlay {
-            Capsule().strokeBorder(strokeColor, lineWidth: 0.75)
-        }
-        .scaleEffect(isCancelActive ? 1.0 : 0.94)
-        .opacity(isCancelActive ? 1.0 : 0.65)
-    }
-
     private var bottomControls: some View {
         VStack(spacing: 6) {
             HStack(spacing: 12) {
@@ -846,148 +652,6 @@ struct KeyboardRootView: View {
                 }
             }
         }
-    }
-
-    private var englishKeyboard: some View {
-        let lettersRow1 = ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"]
-        let lettersRow2 = ["a", "s", "d", "f", "g", "h", "j", "k", "l"]
-        let lettersRow3 = ["z", "x", "c", "v", "b", "n", "m"]
-        let numbersRow1 = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
-        let numbersRow2 = ["-", "/", ":", ";", "(", ")", "$", "&", "@", "\""]
-        let numbersRow3 = [".", ",", "?", "!", "'", "_"]
-        let keyHeight: CGFloat = 34
-
-        return VStack(spacing: 6) {
-            keyRow(showNumbers ? numbersRow1 : lettersRow1, height: keyHeight)
-            keyRow(showNumbers ? numbersRow2 : lettersRow2, height: keyHeight)
-                .padding(.horizontal, showNumbers ? 0 : 14)
-
-            HStack(spacing: 5) {
-                if !showNumbers {
-                    Button(action: handleShiftTap) {
-                        Image(systemName: isCapsLocked ? "capslock.fill" : (isShifted ? "shift.fill" : "shift"))
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle((isShifted || isCapsLocked) ? accent : .primary)
-                            .frame(width: 40, height: keyHeight)
-                            .background((isShifted || isCapsLocked) ? activeSegmentSurface : secondarySurface, in: RoundedRectangle(cornerRadius: 7))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 7).strokeBorder(hairline)
-                            }
-                    }
-                    .buttonStyle(KeyboardPressStyle())
-                    .accessibilityLabel(isCapsLocked ? "大写锁定已开启" : (isShifted ? "大写" : "切换大小写"))
-                }
-
-                keyRow(showNumbers ? numbersRow3 : lettersRow3, height: keyHeight)
-
-                Button(action: onBackspace) {
-                    Image(systemName: "delete.left")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(accent)
-                        .frame(width: 40, height: keyHeight)
-                        .background(secondarySurface, in: RoundedRectangle(cornerRadius: 7))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 7).strokeBorder(hairline)
-                        }
-                }
-                .buttonStyle(KeyboardPressStyle())
-                .accessibilityLabel("删除")
-            }
-
-            HStack(spacing: 6) {
-                Button {
-                    showNumbers.toggle()
-                } label: {
-                    Text(showNumbers ? "ABC" : "123")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(accent)
-                        .frame(width: 48, height: keyHeight)
-                        .background(secondarySurface, in: RoundedRectangle(cornerRadius: 7))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 7).strokeBorder(hairline)
-                        }
-                }
-                .buttonStyle(KeyboardPressStyle())
-                .accessibilityLabel(showNumbers ? "切换字母" : "切换数字与符号")
-
-                if model.needsInputModeSwitchKey {
-                    Button(action: onNextKeyboard) {
-                        Image(systemName: "globe")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .frame(width: 40, height: keyHeight)
-                            .background(secondarySurface, in: RoundedRectangle(cornerRadius: 7))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 7).strokeBorder(hairline)
-                            }
-                    }
-                    .buttonStyle(KeyboardPressStyle())
-                    .accessibilityLabel("切换键盘")
-                }
-
-                Button(action: onSpace) {
-                    Text("space")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .frame(maxWidth: .infinity, minHeight: keyHeight)
-                        .background(primarySurface, in: RoundedRectangle(cornerRadius: 7))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 7).strokeBorder(hairline)
-                        }
-                }
-                .buttonStyle(KeyboardPressStyle())
-                .accessibilityLabel("空格")
-
-                Button(action: onReturn) {
-                    Text("换行")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(micForeground)
-                        .frame(width: 66, height: keyHeight)
-                        .background(micFill, in: RoundedRectangle(cornerRadius: 7))
-                }
-                .buttonStyle(KeyboardPressStyle())
-                .accessibilityLabel("换行")
-            }
-        }
-    }
-
-    private func keyRow(_ keys: [String], height: CGFloat) -> some View {
-        HStack(spacing: 5) {
-            ForEach(keys, id: \.self) { rawKey in
-                let label = (!showNumbers && (isShifted || isCapsLocked)) ? rawKey.uppercased() : rawKey
-                Button {
-                    onInsertText(label)
-                    if isShifted && !isCapsLocked {
-                        isShifted = false
-                    }
-                } label: {
-                    Text(label)
-                        .font(.system(size: 18, weight: .regular))
-                        .foregroundStyle(.primary)
-                        .frame(maxWidth: .infinity, minHeight: height)
-                        .background(primarySurface, in: RoundedRectangle(cornerRadius: 7))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 7).strokeBorder(hairline)
-                        }
-                }
-                .buttonStyle(KeyboardPressStyle(highlight: accent))
-                .accessibilityLabel(label)
-            }
-        }
-    }
-
-    private func handleShiftTap() {
-        let now = Date()
-        if now.timeIntervalSince(lastShiftTap) < 0.35 {
-            isCapsLocked.toggle()
-            isShifted = isCapsLocked
-        } else if isCapsLocked {
-            isCapsLocked = false
-            isShifted = false
-        } else {
-            isShifted.toggle()
-        }
-        lastShiftTap = now
     }
 
     private var fullAccessNotice: some View {
@@ -1065,7 +729,7 @@ struct KeyboardRootView: View {
     }
 }
 
-private struct KeyboardPressStyle: ButtonStyle {
+struct KeyboardPressStyle: ButtonStyle {
     var highlight: Color? = nil
 
     func makeBody(configuration: Configuration) -> some View {

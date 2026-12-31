@@ -40,8 +40,11 @@ enum VoiceError: LocalizedError {
 
 struct Bailian: Sendable {
     static let session = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
-    static let downloads = URLSession(configuration: .ephemeral)
+    static let textModel = "qwen-flash"
+    static let asrModel = "qwen3-asr-flash"
     static let speechModel = "qwen-audio-3.1-tts-flash"
+    static let requestTimeout: TimeInterval = 90
+    static let maxAudioDownloadBytes = 32 * 1024 * 1024
 
     struct SpeechVoice: Equatable, Sendable {
         let id: String
@@ -58,11 +61,20 @@ struct Bailian: Sendable {
     private let log: @Sendable (String) -> Void
 
     private static func host(for workspace: String) -> String? {
-        if workspace.contains(".") { return workspace }
-        guard workspace.wholeMatch(of: /[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?/) != nil else {
+        let trimmed = workspace.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.contains(".") {
+            let lowered = trimmed.lowercased()
+            // Restrict custom Bailian hostnames to valid *.aliyuncs.com FQDNs without userinfo, ports, paths, or queries.
+            guard lowered.wholeMatch(of: /[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.aliyuncs\.com/) != nil else {
+                return nil
+            }
+            return lowered
+        }
+        guard trimmed.wholeMatch(of: /[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?/) != nil else {
             return nil
         }
-        return "\(workspace).cn-beijing.maas.aliyuncs.com"
+        return "\(trimmed).cn-beijing.maas.aliyuncs.com"
     }
 
     static func endpoint(for workspace: String) -> URL? {
@@ -103,7 +115,7 @@ struct Bailian: Sendable {
              try await Self.session.data(for: $0)
          },
          download: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = {
-             try await Self.downloads.data(for: $0)
+             try await Self.downloadAudio($0)
          }) throws {
         guard let endpoint = Self.endpoint(for: workspace),
               let ttsEndpoint = Self.ttsEndpoint(for: workspace),
@@ -135,7 +147,7 @@ struct Bailian: Sendable {
         var options: [String: Any] = ["enable_itn": false]
         if let languageHint { options["language"] = languageHint.asrCode }
         return try await complete([
-            "model": "qwen3-asr-flash", "messages": messages, "asr_options": options
+            "model": Self.asrModel, "messages": messages, "asr_options": options
         ])
     }
 
@@ -232,7 +244,7 @@ struct Bailian: Sendable {
 
     private func generate(_ prompt: String, _ input: String, maxTokens: Int = 8192) async throws -> String {
         try await complete([
-            "model": "qwen-flash",
+            "model": Self.textModel,
             "messages": [["role": "system", "content": prompt], ["role": "user", "content": input]],
             "max_tokens": maxTokens
         ])
@@ -253,18 +265,22 @@ struct Bailian: Sendable {
     }
 
     private func fetchAudio(_ url: URL) async throws -> Data {
-        var request = URLRequest(url: url, timeoutInterval: 90)
+        guard Self.isAudioURL(url) else { throw VoiceError.audioDownload }
+        var request = URLRequest(url: url, timeoutInterval: Self.requestTimeout)
         request.httpMethod = "GET"
         let start = ContinuousClock.now
         do {
             let (audio, response) = try await download(request)
             guard let response = response as? HTTPURLResponse else { throw VoiceError.audioDownload }
             log("api model=\(Self.speechModel) download status=\(response.statusCode) scheme=\(url.scheme ?? "") host=\(url.host ?? "") duration=\(start.duration(to: .now))")
-            guard (200..<300).contains(response.statusCode), !audio.isEmpty else { throw VoiceError.audioDownload }
+            guard (200..<300).contains(response.statusCode),
+                  !audio.isEmpty,
+                  audio.count <= Self.maxAudioDownloadBytes else { throw VoiceError.audioDownload }
             return audio
         } catch let error as VoiceError {
             throw error
         } catch {
+            try Task.checkCancellation()
             let ns = error as NSError
             log("api model=\(Self.speechModel) download_failure scheme=\(url.scheme ?? "") host=\(url.host ?? "") domain=\(ns.domain) code=\(ns.code) duration=\(start.duration(to: .now))")
             throw VoiceError.audioDownload
@@ -272,7 +288,7 @@ struct Bailian: Sendable {
     }
 
     private func post(_ payload: [String: Any], url: URL, model: String, sse: Bool = false) async throws -> Data {
-        var request = URLRequest(url: url, timeoutInterval: 90)
+        var request = URLRequest(url: url, timeoutInterval: Self.requestTimeout)
         request.httpMethod = "POST"
         request.setValue("Bearer " + apiKey, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -282,17 +298,32 @@ struct Bailian: Sendable {
         if first.status == 429 {
             try await Task.sleep(for: rateLimitDelay)
             let second = try await send(request, model: model)
-            guard (200..<300).contains(second.status) else {
-                log("api_error status=\(second.status) body=\(String(decoding: second.data, as: UTF8.self))")
-                throw VoiceError.service(second.status)
-            }
-            return second.data
+            return try verifiedBody(from: second)
         }
-        guard (200..<300).contains(first.status) else {
-            log("api_error status=\(first.status) body=\(String(decoding: first.data, as: UTF8.self))")
-            throw VoiceError.service(first.status)
+        return try verifiedBody(from: first)
+    }
+
+    private func verifiedBody(from response: (data: Data, status: Int)) throws -> Data {
+        guard (200..<300).contains(response.status) else {
+            let code = Self.sanitizedErrorCode(from: response.data)
+            let suffix = code.map { " code=\($0)" } ?? ""
+            log("api_error status=\(response.status)\(suffix)")
+            throw VoiceError.service(response.status)
         }
-        return first.data
+        return response.data
+    }
+
+    static func sanitizedErrorCode(from data: Data) -> String? {
+        struct Envelope: Decodable {
+            struct Detail: Decodable { let code: String? }
+            let code: String?
+            let error: Detail?
+        }
+        guard let decoded = try? JSONDecoder().decode(Envelope.self, from: data),
+              let raw = (decoded.error?.code ?? decoded.code)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        let safe = raw.prefix(64).filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" || $0 == ".") }
+        return safe.isEmpty ? nil : String(safe)
     }
 
     private func send(_ request: URLRequest, model: String) async throws -> (data: Data, status: Int) {
@@ -370,12 +401,114 @@ struct Bailian: Sendable {
             }
     }
 
-    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+    static func downloadAudio(
+        _ request: URLRequest, configuration: URLSessionConfiguration = .ephemeral
+    ) async throws -> (Data, URLResponse) {
+        try Task.checkCancellation()
+        let (results, continuation) = AsyncThrowingStream<(Data, URLResponse), Error>.makeStream()
+        let delegate = AudioDownload(continuation: continuation)
+        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        let task = session.dataTask(with: request)
+        defer { session.finishTasksAndInvalidate() }
+
+        return try await withTaskCancellationHandler {
+            task.resume()
+            var iterator = results.makeAsyncIterator()
+            let result = try await iterator.next()
+            try Task.checkCancellation()
+            guard let result else { throw VoiceError.audioDownload }
+            return result
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private static func isAudioURL(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "https" && url.host?.isEmpty == false
+            && url.user == nil && url.password == nil
+    }
+
+    static func audioRedirectRequest(_ request: URLRequest) -> URLRequest? {
+        guard let url = request.url, isAudioURL(url) else { return nil }
+        var sanitized = request
+        sanitized.setValue(nil, forHTTPHeaderField: "Authorization")
+        return sanitized
+    }
+
+    final class NoRedirects: NSObject, URLSessionTaskDelegate {
         func urlSession(
-            _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-            newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+            _: URLSession, task _: URLSessionTask, willPerformHTTPRedirection _: HTTPURLResponse,
+            newRequest _: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
         ) {
             completionHandler(nil)
+        }
+    }
+
+    private final class AudioDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private let continuation: AsyncThrowingStream<(Data, URLResponse), Error>.Continuation
+        // URLSession delivers callbacks on its serial delegate queue.
+        private var response: HTTPURLResponse?
+        private var audio = Data()
+        private var rejected = false
+
+        init(continuation: AsyncThrowingStream<(Data, URLResponse), Error>.Continuation) {
+            self.continuation = continuation
+        }
+
+        func urlSession(
+            _: URLSession, task _: URLSessionTask, willPerformHTTPRedirection _: HTTPURLResponse,
+            newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+        ) {
+            completionHandler(Bailian.audioRedirectRequest(request))
+        }
+
+        func urlSession(
+            _: URLSession, dataTask _: URLSessionDataTask, didReceive response: URLResponse,
+            completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
+        ) {
+            guard let response = response as? HTTPURLResponse,
+                  (200..<300).contains(response.statusCode),
+                  !Self.exceedsAudioLimit(response) else {
+                rejected = true
+                completionHandler(.cancel)
+                return
+            }
+            self.response = response
+            completionHandler(.allow)
+        }
+
+        func urlSession(_: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            guard !rejected else { return }
+            guard data.count <= Bailian.maxAudioDownloadBytes - audio.count else {
+                rejected = true
+                dataTask.cancel()
+                audio = Data()
+                return
+            }
+            audio.append(data)
+        }
+
+        func urlSession(_: URLSession, task _: URLSessionTask, didCompleteWithError error: Error?) {
+            if rejected {
+                continuation.finish(throwing: VoiceError.audioDownload)
+            } else if let error {
+                continuation.finish(throwing: error)
+            } else if let response {
+                continuation.yield((audio, response))
+                continuation.finish()
+            } else {
+                continuation.finish(throwing: VoiceError.audioDownload)
+            }
+        }
+
+        private static func exceedsAudioLimit(_ response: HTTPURLResponse) -> Bool {
+            let limit = Bailian.maxAudioDownloadBytes
+            if response.expectedContentLength > Int64(limit) { return true }
+            guard let length = response.value(forHTTPHeaderField: "Content-Length")?
+                .trimmingCharacters(in: .whitespaces),
+                !length.isEmpty, length.utf8.allSatisfy({ (48...57).contains($0) }) else { return false }
+            guard let bytes = Int(length) else { return true }
+            return bytes > limit
         }
     }
 }

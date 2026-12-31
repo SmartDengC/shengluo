@@ -87,24 +87,30 @@ struct HistoryOptimization: Equatable, Sendable {
     static func parse(_ raw: String) throws -> HistoryOptimization {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw VoiceError.emptyResponse }
-        let json = extractJSON(from: trimmed)
+        let json = JSONExtraction.object(from: trimmed)
         guard let data = json.data(using: .utf8),
               let payload = try? JSONDecoder().decode(Payload.self, from: data) else {
             throw VoiceError.invalidResponse
         }
         let text = payload.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw VoiceError.emptyResponse }
-        let notes = (payload.notes ?? []).compactMap { note -> Note? in
-            let from = note.from?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let to = note.to?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let reason = note.reason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !from.isEmpty || !to.isEmpty else { return nil }
-            return Note(from: from, to: to, reason: reason)
-        }
-        return HistoryOptimization(text: text, notes: notes)
+        return HistoryOptimization(text: text, notes: JSONExtraction.notes(from: payload.notes))
     }
 
-    private static func extractJSON(from text: String) -> String {
+    private struct Payload: Decodable {
+        let text: String
+        let notes: [JSONExtraction.NotePayload]?
+    }
+}
+
+enum JSONExtraction {
+    struct NotePayload: Decodable {
+        let from: String?
+        let to: String?
+        let reason: String?
+    }
+
+    static func object(from text: String) -> String {
         var body = text
         if body.hasPrefix("```") {
             body = String(body.drop(while: { $0 != "\n" }).dropFirst())
@@ -117,14 +123,13 @@ struct HistoryOptimization: Equatable, Sendable {
         return body
     }
 
-    private struct Payload: Decodable {
-        let text: String
-        let notes: [NotePayload]?
-
-        struct NotePayload: Decodable {
-            let from: String?
-            let to: String?
-            let reason: String?
+    static func notes(from payloads: [NotePayload]?) -> [HistoryOptimization.Note] {
+        (payloads ?? []).compactMap { note in
+            let from = note.from?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let to = note.to?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let reason = note.reason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !from.isEmpty || !to.isEmpty else { return nil }
+            return HistoryOptimization.Note(from: from, to: to, reason: reason)
         }
     }
 }

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import XCTest
 @testable import Shengluo
@@ -219,6 +220,101 @@ final class HistoryAndPreferencesTests: XCTestCase {
                        Bailian.SpeechVoice(id: "Abby_v3.1", languageHint: nil))
         XCTAssertEqual(Bailian.speechVoice(for: "ja-JP"),
                        Bailian.SpeechVoice(id: "longanfengyue_v3.1", languageHint: "ja"))
+    }
+
+    func testPlaybackCanStopPendingWAVAndReplaceItWithTheSameEntryID() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        let silent = makePCM16WAV(samples: Array(repeating: 0, count: 1600), includeJunk: false)
+        try silent.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let playback = HistoryTranslationPlayback()
+        let id = UUID()
+        let recording = HistoryEntry(id: id, date: .now, action: .dictate, text: "原始文本")
+        let noFallback: @MainActor () throws -> Bailian = {
+            XCTFail("Cancelled WAV must not start text synthesis")
+            throw VoiceError.setup
+        }
+        playback.toggle(recording, fallback: .chinese, audioURL: url, client: noFallback)
+        XCTAssertEqual(playback.entryID, id)
+        XCTAssertTrue(playback.isPreparing)
+        playback.toggle(recording, fallback: .chinese, audioURL: url, client: noFallback)
+        XCTAssertNil(playback.entryID)
+        XCTAssertFalse(playback.isPreparing)
+        XCTAssertNil(playback.error)
+
+        let failed = expectation(description: "Silent recording without a text fallback")
+        let subscription = playback.$error.compactMap { $0 }.sink { _ in failed.fulfill() }
+        defer { subscription.cancel() }
+        let silentEntry = HistoryEntry(id: id, date: .now, action: .dictate, text: "")
+        playback.toggle(silentEntry, fallback: .chinese, audioURL: url, client: noFallback)
+        XCTAssertEqual(playback.entryID, id)
+        XCTAssertTrue(playback.isPreparing)
+        await fulfillment(of: [failed], timeout: 2)
+        XCTAssertNil(playback.entryID)
+        XCTAssertFalse(playback.isPreparing)
+        XCTAssertEqual(playback.error, "原始录音没有声音，也没有可朗读的文本。")
+    }
+
+    func testPrepareRecordingDataBoostsQuietWAVAndDetectsSilence() throws {
+        let silent = makePCM16WAV(samples: Array(repeating: Int16(0), count: 1600), includeJunk: true)
+        XCTAssertEqual(try HistoryTranslationPlayback.prepareRecordingData(silent), .silent)
+
+        // Quiet speech (~ -42 dBFS) with a single spike should be boosted without modifying the original.
+        var quietSamples = (0..<1600).map { Int16(sin(Double($0) * 0.12) * 320.0) }
+        quietSamples[400] = 3200
+        let quiet = makePCM16WAV(samples: quietSamples, includeJunk: true)
+        guard case .ready(let boosted, let gain) = try HistoryTranslationPlayback.prepareRecordingData(quiet) else {
+            return XCTFail("Expected quiet WAV to be normalized.")
+        }
+        XCTAssertGreaterThan(gain, 10.0)
+        XCTAssertLessThanOrEqual(gain, 16.0)
+        XCTAssertEqual(boosted.count, quiet.count)
+        XCTAssertNotEqual(boosted, quiet)
+
+        // Already loud recording stays untouched.
+        let loudSamples = (0..<1600).map { Int16(sin(Double($0) * 0.12) * 12_000.0) }
+        let loud = makePCM16WAV(samples: loudSamples, includeJunk: false)
+        guard case .ready(let untouched, let loudGain) = try HistoryTranslationPlayback.prepareRecordingData(loud) else {
+            return XCTFail("Expected loud WAV to stay playable.")
+        }
+        XCTAssertEqual(loudGain, 1.0)
+        XCTAssertEqual(untouched, loud)
+    }
+
+    private func makePCM16WAV(samples: [Int16], includeJunk: Bool) -> Data {
+        func u16(_ v: UInt16) -> Data { Data([UInt8(truncatingIfNeeded: v), UInt8(truncatingIfNeeded: v >> 8)]) }
+        func u32(_ v: UInt32) -> Data {
+            Data([
+                UInt8(truncatingIfNeeded: v),
+                UInt8(truncatingIfNeeded: v >> 8),
+                UInt8(truncatingIfNeeded: v >> 16),
+                UInt8(truncatingIfNeeded: v >> 24)
+            ])
+        }
+        var pcm = Data(capacity: samples.count * 2)
+        for sample in samples { pcm.append(u16(UInt16(bitPattern: sample))) }
+        var body = Data("WAVE".utf8)
+        if includeJunk {
+            body.append(Data("JUNK".utf8))
+            body.append(u32(4))
+            body.append(Data([0, 0, 0, 0]))
+        }
+        body.append(Data("fmt ".utf8))
+        body.append(u32(16))
+        body.append(u16(1))       // PCM
+        body.append(u16(1))       // mono
+        body.append(u32(16_000))  // sample rate
+        body.append(u32(32_000))  // byte rate
+        body.append(u16(2))       // block align
+        body.append(u16(16))      // bits per sample
+        body.append(Data("data".utf8))
+        body.append(u32(UInt32(pcm.count)))
+        body.append(pcm)
+        var wav = Data("RIFF".utf8)
+        wav.append(u32(UInt32(body.count)))
+        wav.append(body)
+        return wav
     }
 
     private var request: VoiceRequest {

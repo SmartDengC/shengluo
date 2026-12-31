@@ -67,6 +67,7 @@ final class HotKeys {
     var onCommand: ((Command) -> Void)?
 
     func start() throws {
+        guard handler == nil else { return }
         let types = [
             EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
             EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))
