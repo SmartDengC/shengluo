@@ -140,7 +140,7 @@ final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         display(.result(result), trigger: "menu")
     }
 
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
         openSettings()
         return true
     }

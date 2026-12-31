@@ -143,10 +143,8 @@ struct VoiceLookupResultView: View {
                 )
             } label: {
                 let playing = playback.entryID == LookupPlay.translation
-                Label(playing ? (playback.isPreparing ? "生成中" : "停止") : "朗读译文",
-                      systemImage: playing
-                        ? (playback.isPreparing ? "ellipsis" : "stop.fill")
-                        : "speaker.wave.2")
+                let activeTitle = playback.isPreparing ? "生成中" : "停止"
+                Label(playing ? activeTitle : "朗读译文", systemImage: playbackIcon(isPlaying: playing))
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
@@ -156,6 +154,11 @@ struct VoiceLookupResultView: View {
                     .foregroundStyle(.red)
             }
         }
+    }
+
+    private func playbackIcon(isPlaying: Bool) -> String {
+        guard isPlaying else { return "speaker.wave.2" }
+        return playback.isPreparing ? "ellipsis" : "stop.fill"
     }
 
     private func phoneticButton(_ title: String, phonetic: String, language: String, id: UUID, word: String) -> some View {
@@ -168,9 +171,7 @@ struct VoiceLookupResultView: View {
                     .font(.caption.weight(.semibold))
                 Text(phonetic)
                     .font(.caption)
-                Image(systemName: playing
-                      ? (playback.isPreparing ? "ellipsis" : "stop.fill")
-                      : "speaker.wave.2")
+                Image(systemName: playbackIcon(isPlaying: playing))
                     .font(.caption2)
             }
             .padding(.horizontal, 8)

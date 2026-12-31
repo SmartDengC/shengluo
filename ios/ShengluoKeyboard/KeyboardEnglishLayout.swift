@@ -9,6 +9,8 @@ extension KeyboardRootView {
         let numbersRow2 = ["-", "/", ":", ";", "(", ")", "$", "&", "@", "\""]
         let numbersRow3 = [".", ",", "?", "!", "'", "_"]
         let keyHeight: CGFloat = 34
+        let shiftIcon = isShifted ? "shift.fill" : "shift"
+        let shiftLabel = isShifted ? "大写" : "切换大小写"
 
         return VStack(spacing: 6) {
             keyRow(showNumbers ? numbersRow1 : lettersRow1, height: keyHeight)
@@ -18,7 +20,7 @@ extension KeyboardRootView {
             HStack(spacing: 5) {
                 if !showNumbers {
                     Button(action: handleShiftTap) {
-                        Image(systemName: isCapsLocked ? "capslock.fill" : (isShifted ? "shift.fill" : "shift"))
+                        Image(systemName: isCapsLocked ? "capslock.fill" : shiftIcon)
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle((isShifted || isCapsLocked) ? accent : .primary)
                             .frame(width: 40, height: keyHeight)
@@ -28,7 +30,7 @@ extension KeyboardRootView {
                             }
                     }
                     .buttonStyle(KeyboardPressStyle())
-                    .accessibilityLabel(isCapsLocked ? "大写锁定已开启" : (isShifted ? "大写" : "切换大小写"))
+                    .accessibilityLabel(isCapsLocked ? "大写锁定已开启" : shiftLabel)
                 }
 
                 keyRow(showNumbers ? numbersRow3 : lettersRow3, height: keyHeight)

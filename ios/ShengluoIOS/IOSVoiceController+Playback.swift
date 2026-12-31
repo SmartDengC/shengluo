@@ -37,11 +37,11 @@ extension IOSVoiceController {
         translationSynthesizer.stopSpeaking(at: .immediate)
     }
 
-    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+    nonisolated func speechSynthesizer(_: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         finishTranslationPlayback(ObjectIdentifier(utterance))
     }
 
-    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+    nonisolated func speechSynthesizer(_: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         finishTranslationPlayback(ObjectIdentifier(utterance))
     }
 

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import XCTest
 @testable import Shengluo
@@ -221,15 +222,49 @@ final class HistoryAndPreferencesTests: XCTestCase {
                        Bailian.SpeechVoice(id: "longanfengyue_v3.1", languageHint: "ja"))
     }
 
-    func testPrepareRecordingDataBoostsQuietWAVAndDetectsSilence() {
+    func testPlaybackCanStopPendingWAVAndReplaceItWithTheSameEntryID() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        let silent = makePCM16WAV(samples: Array(repeating: 0, count: 1600), includeJunk: false)
+        try silent.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let playback = HistoryTranslationPlayback()
+        let id = UUID()
+        let recording = HistoryEntry(id: id, date: .now, action: .dictate, text: "原始文本")
+        let noFallback: @MainActor () throws -> Bailian = {
+            XCTFail("Cancelled WAV must not start text synthesis")
+            throw VoiceError.setup
+        }
+        playback.toggle(recording, fallback: .chinese, audioURL: url, client: noFallback)
+        XCTAssertEqual(playback.entryID, id)
+        XCTAssertTrue(playback.isPreparing)
+        playback.toggle(recording, fallback: .chinese, audioURL: url, client: noFallback)
+        XCTAssertNil(playback.entryID)
+        XCTAssertFalse(playback.isPreparing)
+        XCTAssertNil(playback.error)
+
+        let failed = expectation(description: "Silent recording without a text fallback")
+        let subscription = playback.$error.compactMap { $0 }.sink { _ in failed.fulfill() }
+        defer { subscription.cancel() }
+        let silentEntry = HistoryEntry(id: id, date: .now, action: .dictate, text: "")
+        playback.toggle(silentEntry, fallback: .chinese, audioURL: url, client: noFallback)
+        XCTAssertEqual(playback.entryID, id)
+        XCTAssertTrue(playback.isPreparing)
+        await fulfillment(of: [failed], timeout: 2)
+        XCTAssertNil(playback.entryID)
+        XCTAssertFalse(playback.isPreparing)
+        XCTAssertEqual(playback.error, "原始录音没有声音，也没有可朗读的文本。")
+    }
+
+    func testPrepareRecordingDataBoostsQuietWAVAndDetectsSilence() throws {
         let silent = makePCM16WAV(samples: Array(repeating: Int16(0), count: 1600), includeJunk: true)
-        XCTAssertEqual(HistoryTranslationPlayback.prepareRecordingData(silent), .silent)
+        XCTAssertEqual(try HistoryTranslationPlayback.prepareRecordingData(silent), .silent)
 
         // Quiet speech (~ -42 dBFS) with a single spike should be boosted without modifying the original.
         var quietSamples = (0..<1600).map { Int16(sin(Double($0) * 0.12) * 320.0) }
         quietSamples[400] = 3200
         let quiet = makePCM16WAV(samples: quietSamples, includeJunk: true)
-        guard case .ready(let boosted, let gain) = HistoryTranslationPlayback.prepareRecordingData(quiet) else {
+        guard case .ready(let boosted, let gain) = try HistoryTranslationPlayback.prepareRecordingData(quiet) else {
             return XCTFail("Expected quiet WAV to be normalized.")
         }
         XCTAssertGreaterThan(gain, 10.0)
@@ -240,7 +275,7 @@ final class HistoryAndPreferencesTests: XCTestCase {
         // Already loud recording stays untouched.
         let loudSamples = (0..<1600).map { Int16(sin(Double($0) * 0.12) * 12_000.0) }
         let loud = makePCM16WAV(samples: loudSamples, includeJunk: false)
-        guard case .ready(let untouched, let loudGain) = HistoryTranslationPlayback.prepareRecordingData(loud) else {
+        guard case .ready(let untouched, let loudGain) = try HistoryTranslationPlayback.prepareRecordingData(loud) else {
             return XCTFail("Expected loud WAV to stay playable.")
         }
         XCTAssertEqual(loudGain, 1.0)

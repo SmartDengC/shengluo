@@ -3,6 +3,8 @@ import SwiftUI
 /// Concept A — Dynamic Stage floating voice capsule with rotating prism rim,
 /// 17-bar high-energy waveform, pulsing mode chip, and live elapsed timer.
 struct OperatingCapsuleStack: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     let action: VoiceAction?
     let level: Double
     let startedAt: Date?
@@ -35,13 +37,13 @@ struct OperatingCapsuleStack: View {
             topStatusChip
             prismCapsule
         }
-        .animation(.spring(response: 0.28, dampingFraction: 0.82), value: isRecording)
-        .animation(.spring(response: 0.26, dampingFraction: 0.84), value: language)
+        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82), value: isRecording)
+        .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.84), value: language)
     }
 
     private var topStatusChip: some View {
         HStack(spacing: 7) {
-            PulsingLiveDot(color: primaryAccent, active: isRecording)
+            PulsingLiveDot(color: primaryAccent, active: isRecording && !reduceMotion)
 
             Text(chipLabel)
                 .font(.system(size: 11.5, weight: .semibold))
@@ -125,11 +127,13 @@ struct OperatingCapsuleStack: View {
     }
 
     private var prismCapsule: some View {
-        let reactiveBoost = isRecording ? min(max(level, 0), 1) : 0
+        let reactiveBoost = isRecording && !reduceMotion ? min(max(level, 0), 1) : 0
         let scale = 1.0 + reactiveBoost * 0.04
 
-        return TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
+        let transition: AnyTransition = reduceMotion ? .identity : .scale(scale: 0.80).combined(with: .opacity)
+
+        return TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { timeline in
+            let t = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
             let degreesPerSecond = isRecording ? 80.0 : 265.0
             let angle = (t * degreesPerSecond).truncatingRemainder(dividingBy: 360.0)
 
@@ -145,7 +149,7 @@ struct OperatingCapsuleStack: View {
                 )
 
                 PrismWaveformView(
-                    level: level,
+                    level: reduceMotion ? 0 : level,
                     time: t,
                     isRecording: isRecording,
                     primaryAccent: primaryAccent,
@@ -163,7 +167,7 @@ struct OperatingCapsuleStack: View {
                         accessibilityText: "完成录音",
                         action: finish
                     )
-                    .transition(.scale(scale: 0.80).combined(with: .opacity))
+                    .transition(transition)
                 } else {
                     ZStack {
                         Circle()
@@ -176,13 +180,18 @@ struct OperatingCapsuleStack: View {
                             )
                             .frame(width: 34, height: 34)
                             .shadow(color: primaryAccent.opacity(0.45), radius: 8, y: 1)
-                        ProgressView()
-                            .controlSize(.small)
-                            .scaleEffect(0.76)
-                            .colorScheme(.light)
+                        if reduceMotion {
+                            Image(systemName: "ellipsis")
+                                .foregroundStyle(Color.black)
+                        } else {
+                            ProgressView()
+                                .controlSize(.small)
+                                .scaleEffect(0.76)
+                                .colorScheme(.light)
+                        }
                     }
                     .accessibilityLabel("正在处理")
-                    .transition(.scale(scale: 0.80).combined(with: .opacity))
+                    .transition(transition)
                 }
             }
             .padding(.horizontal, 9)
@@ -242,7 +251,7 @@ struct OperatingCapsuleStack: View {
                     )
             }
             .scaleEffect(scale)
-            .animation(.easeOut(duration: 0.09), value: level)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.09), value: level)
             .shadow(color: .black.opacity(0.46), radius: 14, y: 7)
             .shadow(color: primaryAccent.opacity(isRecording ? 0.26 + reactiveBoost * 0.22 : 0.24), radius: 16, y: 2)
         }
@@ -254,7 +263,7 @@ private struct PulsingLiveDot: View {
     let active: Bool
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !active)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             let pulse = active ? (0.5 + 0.5 * sin(t * 4.8)) : 1.0
             Circle()
@@ -270,6 +279,8 @@ private struct PulsingLiveDot: View {
 
 /// Tactile circular button inside the Dynamic Stage capsule.
 private struct CapsuleCircleButton: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     let systemImage: String
     let iconSize: CGFloat
     let isPrimary: Bool
@@ -305,10 +316,10 @@ private struct CapsuleCircleButton: View {
                     .foregroundStyle(isPrimary ? Color(red: 0.05, green: 0.07, blue: 0.09) : Color.white.opacity(0.92))
             }
             .frame(width: 34, height: 34)
-            .scaleEffect(isHovering ? 1.06 : 1.0)
-            .animation(.easeOut(duration: 0.13), value: isHovering)
+            .scaleEffect(isHovering && !reduceMotion ? 1.06 : 1.0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.13), value: isHovering)
         }
-        .buttonStyle(PressScaleButtonStyle(pressedScale: 0.90))
+        .buttonStyle(PressScaleButtonStyle(pressedScale: reduceMotion ? 1 : 0.90))
         .onHover { isHovering = $0 }
         .help(helpText)
         .accessibilityLabel(accessibilityText)

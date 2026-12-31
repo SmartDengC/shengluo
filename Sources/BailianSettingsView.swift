@@ -3,7 +3,7 @@ import SwiftUI
 struct BailianSettings: View {
     @ObservedObject var controller: VoiceController
     @ObservedObject var settings: Preferences
-    var onKeyChanged: () -> Void = {}
+    let onKeyChanged: () -> Void
     @State private var workspace = ""
     @State private var key = ""
     @State private var message = ""

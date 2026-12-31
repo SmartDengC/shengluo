@@ -107,6 +107,7 @@ struct HistorySettings: View {
     private func historyCard(_ entry: HistoryEntry) -> some View {
         let isPlaying = playback.entryID == entry.id
         let audioURL = settings.audio.location(for: entry)
+        let playHelp = audioURL != nil ? "播放原始录音" : "用百炼语音朗读内容"
         let hasText = !entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         return SettingsCard(padding: 13) {
@@ -134,14 +135,12 @@ struct HistorySettings: View {
                             try controller.client()
                         }
                     } label: {
-                        Label(
-                            isPlaying ? (playback.isPreparing ? "生成中" : "停止") : "播放",
-                            systemImage: isPlaying
-                                ? (playback.isPreparing ? "ellipsis" : "stop.fill")
-                                : "speaker.wave.2"
-                        )
+                        let activeTitle = playback.isPreparing ? "生成中" : "停止"
+                        let activeIcon = playback.isPreparing ? "ellipsis" : "stop.fill"
+                        Label(isPlaying ? activeTitle : "播放",
+                              systemImage: isPlaying ? activeIcon : "speaker.wave.2")
                     }
-                    .help(isPlaying ? "停止播放" : (audioURL != nil ? "播放原始录音" : "用百炼语音朗读内容"))
+                    .help(isPlaying ? "停止播放" : playHelp)
                     .disabled(controller.activeAction != nil || (audioURL == nil && !hasText))
 
                     Button {

@@ -90,6 +90,13 @@ extension KeyboardRootView {
             )
         }
 
+        let codeColor = isCurrentDefault ? accent : Color.secondary
+        let selectedBorder = isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.06)
+        let defaultBorderOpacity = isDark ? 0.35 : 0.24
+        let defaultBorder = isCurrentDefault ? accent.opacity(defaultBorderOpacity) : hairline
+        let selectedScale = reduceMotion ? 1.0 : 1.06
+        let defaultScale = hasOtherSelection ? 0.96 : 1.0
+
         return VStack(spacing: 3) {
             Text(language.title)
                 .font(pickerLanguages.count >= 4 ? .subheadline.weight(.semibold) : .body.weight(.semibold))
@@ -106,11 +113,7 @@ extension KeyboardRootView {
                 Text(pickerLanguageCode(for: language))
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
                     .tracking(0.6)
-                    .foregroundStyle(
-                        isSelected
-                            ? Color.white.opacity(0.82)
-                            : (isCurrentDefault ? accent : .secondary)
-                    )
+                    .foregroundStyle(isSelected ? Color.white.opacity(0.82) : codeColor)
             }
         }
         .frame(maxWidth: pickerLanguages.count <= 2 ? 156 : .infinity)
@@ -130,12 +133,7 @@ extension KeyboardRootView {
         )
         .overlay {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(
-                    isSelected
-                        ? (isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.06))
-                        : (isCurrentDefault ? accent.opacity(isDark ? 0.35 : 0.24) : hairline),
-                    lineWidth: 0.75
-                )
+                .strokeBorder(isSelected ? selectedBorder : defaultBorder, lineWidth: 0.75)
         }
         .shadow(
             color: isSelected
@@ -144,7 +142,7 @@ extension KeyboardRootView {
             radius: isSelected ? 14 : 6,
             y: isSelected ? 6 : 2
         )
-        .scaleEffect(isSelected ? (reduceMotion ? 1.0 : 1.06) : (hasOtherSelection ? 0.96 : 1.0))
+        .scaleEffect(isSelected ? selectedScale : defaultScale)
         .offset(y: isSelected && !reduceMotion ? -5 : 0)
         .opacity(hasOtherSelection ? 0.72 : 1.0)
     }

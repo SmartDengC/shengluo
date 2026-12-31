@@ -86,6 +86,7 @@ final class BailianTests: XCTestCase {
         XCTAssertEqual(requests[0].url, requests[1].url)
         XCTAssertEqual(requests[0].url?.path, "/api/v1/services/audio/tts/SpeechSynthesizer")
         XCTAssertEqual(requests[0].httpBody, requests[1].httpBody)
+        XCTAssertEqual(requests[0].value(forHTTPHeaderField: "Authorization"), "Bearer test-key")
         let body = try payload(requests[0])
         XCTAssertEqual(body["model"] as? String, Bailian.speechModel)
         let input = try XCTUnwrap(body["input"] as? [String: Any])
@@ -369,6 +370,87 @@ final class BailianTests: XCTestCase {
         }
     }
 
+    func testAudioRedirectAllowsHTTPSAcrossHostsAndStripsAuthorization() throws {
+        for destination in ["https://dashscope.aliyuncs.com/audio.wav", "https://cdn.example/audio.wav?signature=test"] {
+            let url = try XCTUnwrap(URL(string: destination))
+            var request = URLRequest(url: url)
+            request.setValue("Bearer test-key", forHTTPHeaderField: "authorization")
+            let redirect = try XCTUnwrap(Bailian.audioRedirectRequest(request))
+            XCTAssertEqual(redirect.url, url)
+            XCTAssertNil(redirect.value(forHTTPHeaderField: "Authorization"))
+        }
+
+        for destination in ["http://dashscope.aliyuncs.com/audio.wav",
+                            "https://user:pass@cdn.example/audio.wav", "file:///tmp/audio.wav"] {
+            let url = try XCTUnwrap(URL(string: destination))
+            XCTAssertNil(Bailian.audioRedirectRequest(URLRequest(url: url)), destination)
+        }
+    }
+
+    func testAuthenticatedAPIRedirectsAreRefusedForSameAndDifferentHosts() throws {
+        let url = try XCTUnwrap(Bailian.ttsEndpoint(for: "dashscope.aliyuncs.com"))
+        var originalRequest = URLRequest(url: url)
+        originalRequest.setValue("Bearer test-key", forHTTPHeaderField: "Authorization")
+        let task = URLSession.shared.dataTask(with: originalRequest)
+        defer { task.cancel() }
+
+        for destination in [url, try XCTUnwrap(URL(string: "https://cdn.example/audio.wav"))] {
+            let response = try XCTUnwrap(HTTPURLResponse(
+                url: url, statusCode: 307, httpVersion: nil, headerFields: ["Location": destination.absoluteString]
+            ))
+            var request = originalRequest
+            request.url = destination
+            let decision = expectation(description: "API redirect decision for \(destination.host ?? "")")
+            Bailian.NoRedirects().urlSession(URLSession.shared, task: task, willPerformHTTPRedirection: response,
+                                            newRequest: request) { redirected in
+                XCTAssertNil(redirected)
+                decision.fulfill()
+            }
+            wait(for: [decision], timeout: 1)
+        }
+    }
+
+    func testAudioDownloadRejectsOversizedContentLengthWithoutWaitingForBody() async throws {
+        try await assertAudioDownloadCancels(path: "oversized-length")
+    }
+
+    func testAudioDownloadCancelsAtOverflowWithoutContentLength() async throws {
+        try await assertAudioDownloadCancels(path: "missing-length")
+    }
+
+    func testAudioDownloadCancelsAtOverflowWithUnderreportedContentLength() async throws {
+        try await assertAudioDownloadCancels(path: "underreported-length")
+    }
+
+    func testAudioDownloadAcceptsExactlyTheByteLimit() async throws {
+        let (request, configuration) = try audioDownloadStub(path: "exact-limit")
+        let (data, _) = try await Bailian.downloadAudio(request, configuration: configuration)
+        XCTAssertEqual(data.count, Bailian.maxAudioDownloadBytes)
+    }
+
+    private func assertAudioDownloadCancels(path: String) async throws {
+        let (request, configuration) = try audioDownloadStub(path: path)
+        let stopped = expectation(forNotification: AudioDownloadStub.stopped, object: nil) {
+            $0.userInfo?["requestURL"] as? URL == request.url
+        }
+        do {
+            _ = try await Bailian.downloadAudio(request, configuration: configuration)
+            XCTFail("Oversized download succeeded")
+        } catch VoiceError.audioDownload {
+            // Rejection is expected. The protocol must also observe the transfer stop.
+        } catch {
+            XCTFail("Unexpected download error: \(error)")
+        }
+        await fulfillment(of: [stopped], timeout: 2)
+    }
+
+    private func audioDownloadStub(path: String) throws -> (URLRequest, URLSessionConfiguration) {
+        let url = try XCTUnwrap(URL(string: "https://audio.test/\(path)"))
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [AudioDownloadStub.self]
+        return (URLRequest(url: url, timeoutInterval: 3), configuration)
+    }
+
     private func payload(_ request: URLRequest) throws -> [String: Any] {
         let bytes = try XCTUnwrap(request.httpBody)
         return try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
@@ -401,5 +483,41 @@ private actor Stub {
             ? Data(#"{"choices":[{"message":{"content":"结果"},"finish_reason":"stop"}]}"#.utf8)
             : bodies.removeFirst()
         return (data, response)
+    }
+}
+
+private final class AudioDownloadStub: URLProtocol, @unchecked Sendable {
+    static let stopped = Notification.Name("AudioDownloadStub.stopped")
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "audio.test" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, let client else { return }
+        let limit = Bailian.maxAudioDownloadBytes
+        let scenario = url.lastPathComponent
+        var headers = ["Content-Type": "audio/wav", "X-Content-Type-Options": "nosniff"]
+        switch scenario {
+        case "oversized-length": headers["Content-Length"] = String(limit + 1)
+        case "underreported-length": headers["Content-Length"] = String(limit - 2)
+        case "exact-limit": headers["Content-Length"] = String(limit)
+        default: break
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!
+        client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        // Keep rejected transfers open so only a cancellation can end them before the timeout.
+        guard scenario != "oversized-length" else { return }
+        let chunk = Data(repeating: 0, count: limit / 8)
+        for _ in 0..<8 { client.urlProtocol(self, didLoad: chunk) }
+        if scenario == "exact-limit" {
+            client.urlProtocolDidFinishLoading(self)
+        } else {
+            client.urlProtocol(self, didLoad: Data([0]))
+        }
+    }
+
+    override func stopLoading() {
+        guard let url = request.url else { return }
+        NotificationCenter.default.post(name: Self.stopped, object: nil, userInfo: ["requestURL": url])
     }
 }
