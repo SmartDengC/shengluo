@@ -149,9 +149,10 @@ struct OperatingCapsuleStack: View {
                 )
 
                 PrismWaveformView(
-                    level: reduceMotion ? 0 : level,
+                    level: level,
                     time: t,
                     isRecording: isRecording,
+                    reduceMotion: reduceMotion,
                     primaryAccent: primaryAccent,
                     secondaryAccent: secondaryAccent
                 )
@@ -327,10 +328,13 @@ private struct CapsuleCircleButton: View {
 }
 
 /// Renders 17 luminous tapered soundwave bars responding dramatically to microphone amplitude.
+/// When Reduce Motion is enabled, decorative time-based wave oscillation stops while live
+/// microphone amplitude metering remains active as functional recording feedback.
 private struct PrismWaveformView: View {
     let level: Double
     let time: Double
     let isRecording: Bool
+    let reduceMotion: Bool
     let primaryAccent: Color
     let secondaryAccent: Color
 
@@ -366,7 +370,7 @@ private struct PrismWaveformView: View {
                     .shadow(color: glowing ? primaryAccent.opacity(0.75) : .clear, radius: glowing ? 4.5 : 0)
             }
         }
-        .animation(.easeOut(duration: 0.07), value: level)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.07), value: level)
         .accessibilityHidden(true)
     }
 
@@ -379,13 +383,21 @@ private struct PrismWaveformView: View {
     private func barHeight(index: Int, profile: Double) -> CGFloat {
         if isRecording {
             guard level > 0.035 else {
+                if reduceMotion {
+                    return CGFloat(3.5 + 2.5 * profile)
+                }
                 let breathe = 0.5 + 0.5 * sin(time * 2.8 + Double(index) * 0.38)
                 return CGFloat(3.5 + breathe * 3.2 * profile)
             }
-            let wave = abs(0.65 + 0.35 * sin(time * 12.5 + Double(index) * 0.72) * cos(time * 4.1 - Double(index) * 0.30) + 0.35)
+            let wave = reduceMotion
+                ? (0.72 + 0.28 * abs(cos(Double(index) * 1.15)))
+                : abs(0.65 + 0.35 * sin(time * 12.5 + Double(index) * 0.72) * cos(time * 4.1 - Double(index) * 0.30) + 0.35)
             let amp = min(max(level * 1.25, 0.14), 1.0)
             return CGFloat(min(32.0, 4.0 + amp * 28.0 * profile * wave))
         } else {
+            if reduceMotion {
+                return CGFloat(4.0 + 7.5 * profile)
+            }
             let sweep = max(0.0, sin(time * 6.5 - Double(index) * 0.42))
             return CGFloat(3.5 + sweep * 18.0 * profile)
         }
@@ -395,6 +407,9 @@ private struct PrismWaveformView: View {
         if isRecording {
             return level > 0.035 ? 0.98 : 0.65
         } else {
+            if reduceMotion {
+                return 0.55
+            }
             let sweep = max(0.0, sin(time * 6.5 - Double(index) * 0.42))
             return 0.35 + 0.65 * sweep
         }
