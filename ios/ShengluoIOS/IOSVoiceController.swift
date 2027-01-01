@@ -76,10 +76,9 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
     private var commandNotifyToken: InPlaceNotify.Token?
     private var meterTask: Task<Void, Never>?
     private var operation: Task<Void, Never>?
-    var lastRequest: VoiceRequest?
-    var lastAudio: Data?
-    var lastTranscript: String?
-    private var lastUsedTextLookup = false
+    private var lastEntry: HistoryEntry?
+    private var lastFromHistory = false
+    private var lastLookupText: String?
 
     init(settings: IOSPreferences = IOSPreferences()) {
         self.settings = settings
@@ -129,7 +128,7 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
             stopAndProcess()
             return
         }
-        lastUsedTextLookup = false
+        lastLookupText = nil
         let action = selectedAction
         let smart = action == .dictate && smartDictation
         let apiKey = (try? IOSCredential.read()) ?? ""
@@ -169,8 +168,7 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
         do {
             try recording.start()
             haptic(.medium)
-            lastTranscript = nil
-            lastAudio = nil
+            lastEntry = nil
             phase = .recording(action: action, smart: smart)
             startMetering()
         } catch {
@@ -186,6 +184,17 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
         stopMetering()
         operation?.cancel()
         operation = nil
+        if case .recording(let action, let smart) = phase {
+            let timing = VoiceTiming(action: action)
+            defer { timing.log(textAt: nil) }
+            do {
+                let request = foregroundRequest(action: action, smart: smart)
+                _ = try recording.finish { try settings.recordings.begin($0, request: request) }
+                settings.reloadRecordings()
+            } catch {
+                Diagnostics.record("ios_history pending_recording_unavailable")
+            }
+        }
         recording.discard()
         if let processing = keyboardProcessing {
             publishKeyboardResponse(.failed, for: processing.request, message: message ?? "听写已取消。")
@@ -204,43 +213,44 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
         guard case .recording(let action, let smart) = phase else { return }
         stopMetering()
         audioLevel = 0
+        let request = foregroundRequest(action: action, smart: smart)
+        let timing = VoiceTiming(action: action)
         do {
-            let audio = try recording.finish()
+            let entry = try recording.finish { try settings.recordings.begin($0, request: request) }
+            settings.reloadRecordings()
             haptic(.light)
-            let request = VoiceRequest(
-                action: action,
-                smart: smart,
-                language: settings.language,
-                languageHint: settings.sourceLanguage,
-                style: settings.textStyle(),
-                selection: action == .rewrite ? rewriteInput : nil,
-                readOnly: rewriteReadOnly
-            )
-            lastRequest = request
-            lastAudio = audio
-            runPipeline(audio: audio, request: request, existingTranscript: nil)
+            runPipeline(entry, timing: timing)
         } catch {
+            timing.log(textAt: nil)
             phase = .error(ErrorItem(message: error.localizedDescription, rawTranscript: nil, canRetry: false))
         }
     }
 
+    private func foregroundRequest(action: VoiceAction, smart: Bool) -> VoiceRequest {
+        VoiceRequest(action: action, smart: smart, language: settings.language, languageHint: settings.sourceLanguage,
+                     style: settings.textStyle(), selection: action == .rewrite ? rewriteInput : nil,
+                     readOnly: rewriteReadOnly)
+    }
+
     func retryLast() {
-        guard let request = lastRequest else { return }
-        if lastUsedTextLookup, let text = lastTranscript {
+        if let text = lastLookupText {
             translateTypedText(text)
-            return
+        } else if let entry = lastEntry {
+            runPipeline(settings.recordings.read(entry.id) ?? entry, fromHistory: lastFromHistory, manualRetry: true)
         }
-        if let transcript = lastTranscript {
-            runPipeline(audio: lastAudio, request: request, existingTranscript: transcript)
-        } else if let audio = lastAudio {
-            runPipeline(audio: audio, request: request, existingTranscript: nil)
-        }
+    }
+
+    func retryHistory(_ entry: HistoryEntry) {
+        guard canToggleRecording, !isRecording, entry.request != nil else { return }
+        launchedFromKeyboard = false
+        runPipeline(entry, fromHistory: true, manualRetry: true)
     }
 
     func translateTypedText(_ raw: String? = nil) {
         let text = (raw ?? translateInput).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, canToggleRecording else { return }
         stopTranslationPlayback()
+        lastLookupText = text
         let apiKey = (try? IOSCredential.read()) ?? ""
         guard !settings.workspace.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !apiKey.isEmpty else {
@@ -262,10 +272,8 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
             selection: text,
             readOnly: false
         )
-        lastRequest = request
-        lastAudio = nil
-        lastTranscript = text
-        lastUsedTextLookup = true
+        lastEntry = nil
+        lastLookupText = text
         translateInput = text
         operation?.cancel()
         phase = .processing(action: .translate)
@@ -290,9 +298,8 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
                     speechLanguage: request.translationSpeechLanguage,
                     lookup: lookup
                 ))
-            } catch is CancellationError {
-                phase = .idle
             } catch {
+                guard !Task.isCancelled else { return }
                 haptic(.error)
                 phase = .error(ErrorItem(
                     message: error.localizedDescription, rawTranscript: text, canRetry: true
@@ -330,103 +337,101 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
         }
     }
 
-    func runPipeline(audio: Data?, request: VoiceRequest, existingTranscript: String?,
-                     keyboardLaunch: InPlaceVoice.Launch? = nil) {
+    func runPipeline(_ entry: HistoryEntry, fromHistory: Bool = false, manualRetry: Bool = false,
+                     timing: VoiceTiming? = nil, keyboardLaunch: InPlaceVoice.Launch? = nil) {
+        guard let request = entry.request else { return }
+        lastEntry = entry
+        lastFromHistory = fromHistory
+        lastLookupText = nil
         operation?.cancel()
+        phase = entry.originalTranscript == nil ? .transcribing(action: request.action) : .processing(action: request.action)
         operation = Task { [weak self] in
+            var textAt: ContinuousClock.Instant?
+            defer { timing?.log(textAt: textAt) }
             guard let self else { return }
             defer {
                 if let keyboardLaunch { endKeyboardProcessing(id: keyboardLaunch.id) }
             }
+            var transcript = entry.originalTranscript
             do {
+                try Task.checkCancellation()
                 let client = try makeClient()
-                let transcript: String
-                if let existingTranscript {
-                    transcript = existingTranscript
-                } else {
-                    guard let audio else { throw VoiceError.emptyAudio }
-                    phase = .transcribing(action: request.action)
-                    transcript = try await client.transcribe(
-                        audio,
-                        terms: settings.dictionary.all,
-                        languageHint: request.languageHint
+                let terms = settings.dictionary.all
+                if transcript == nil {
+                    guard let file = settings.audio.location(for: entry) else { throw VoiceError.emptyAudio }
+                    transcript = try await VoiceProcessing.recognize(
+                        Data(contentsOf: file), client: client, request: request, terms: terms, timing: timing,
+                        persist: { original in
+                            guard entry.recordingState != nil else { return original }
+                            let saved = try self.settings.recordings.saveOriginal(original, for: entry.id)
+                            self.settings.reloadRecordings()
+                            return saved
+                        }
                     )
-                    lastTranscript = transcript
                 }
-
+                guard let transcript else { throw VoiceError.emptyResponse }
+                let output = try await VoiceProcessing.process(
+                    transcript, request: request, client: client, terms: terms, manualRetry: manualRetry, timing: timing
+                ) {
+                    self.phase = .processing(action: request.action)
+                }
                 try Task.checkCancellation()
-                let output: String
-                var searchURL: URL? = nil
-                var detail = ""
-
-                switch request.action {
-                case .dictate:
-                    if request.smart {
-                        phase = .processing(action: .dictate)
-                    }
-                    output = try await client.dictationText(transcript, style: request.style, smart: request.smart)
-                    detail = request.smart ? "智能听写" : "语音转文字"
-                case .translate:
-                    phase = .processing(action: .translate)
-                    output = try await client.translate(transcript, to: request.language, style: request.style)
-                    detail = "翻译至\(request.style.target(request.language))"
-                case .rewrite:
-                    phase = .processing(action: .rewrite)
-                    output = try await client.rewrite(
-                        request.selection ?? "",
-                        instruction: transcript,
-                        style: request.style,
-                        readOnly: request.readOnly
-                    )
-                    detail = request.readOnly ? "选区总结与解释" : "选区改写"
-                case .ask:
-                    if let url = VoiceSearch.url(for: transcript) {
-                        output = transcript
-                        searchURL = url
-                        detail = "语音搜索"
+                if let keyboardLaunch, keyboardProcessing?.request.id != keyboardLaunch.id { return }
+                if !output.polishFailed {
+                    if entry.recordingState != nil {
+                        try settings.recordings.complete(entry.id, text: output.text, retainHistory: settings.historyEnabled,
+                                                         keepAudio: settings.keepAudio)
+                        settings.pruneHistory()
                     } else {
-                        phase = .processing(action: .ask)
-                        output = try await client.ask(transcript, style: request.style)
-                        detail = "语音问答"
+                        settings.record(output.text, request: request, audio: nil, updating: entry.id)
                     }
                 }
-
-                try Task.checkCancellation()
-                settings.record(output, request: request, audio: audio)
-                let savedForKeyboard = request.action.allowsAutomaticKeyboardInsertion &&
+                textAt = .now
+                var detail = resultDetail(for: request, output: output)
+                let savedForKeyboard = output.canInsert(action: request.action, fromHistory: fromHistory) &&
                     (keyboardLaunch != nil || launchedFromKeyboard || settings.autoInsertFromKeyboard)
                 if let keyboardLaunch {
-                    guard keyboardProcessing?.request.id == keyboardLaunch.id else { return }
-                    publishKeyboardResponse(.completed, for: keyboardLaunch, message: output)
+                    publishKeyboardResponse(.completed, for: keyboardLaunch, message: output.text)
                     detail += " · 已发到键盘"
                 } else if savedForKeyboard {
-                    stageForKeyboard(output, action: request.action)
+                    stageForKeyboard(output.text, action: request.action)
                     detail += " · 已就绪，返回原应用自动填入"
                 }
                 haptic(.success)
                 phase = .result(ResultItem(
                     action: request.action,
-                    text: output,
+                    text: output.text,
                     rawTranscript: transcript,
                     detail: detail,
-                    searchURL: searchURL,
+                    searchURL: output.searchURL,
                     savedForKeyboard: savedForKeyboard,
                     speechLanguage: request.translationSpeechLanguage
                 ))
-            } catch is CancellationError {
-                if keyboardLaunch == nil { phase = .idle }
             } catch {
+                guard !Task.isCancelled else { return }
                 if let keyboardLaunch {
                     guard keyboardProcessing?.request.id == keyboardLaunch.id else { return }
-                    publishKeyboardResponse(.failed, for: keyboardLaunch, message: error.localizedDescription)
+                    let notice = request.action == .translate && transcript != nil
+                        ? "翻译失败。可在声落历史中查看原始转写并重试。"
+                        : error.localizedDescription
+                    publishKeyboardResponse(.failed, for: keyboardLaunch, message: notice)
                 }
                 haptic(.error)
                 phase = .error(ErrorItem(
-                    message: error.localizedDescription,
-                    rawTranscript: lastTranscript,
-                    canRetry: lastTranscript != nil || lastAudio != nil
+                    message: error.localizedDescription, rawTranscript: transcript, canRetry: true
                 ))
             }
+        }
+    }
+
+    private func resultDetail(for request: VoiceRequest, output: VoiceProcessing.Output) -> String {
+        switch request.action {
+        case .dictate:
+            if output.polishFailed { return "智能整理失败，已保留原始转写。" }
+            return request.smart ? "智能听写" : "语音转文字"
+        case .translate: return "翻译至\(request.style.target(request.language))"
+        case .rewrite: return request.readOnly ? "选区总结与解释" : "选区改写"
+        case .ask: return output.searchURL == nil ? "语音问答" : "语音搜索"
         }
     }
 
@@ -438,10 +443,6 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
         let workspace = settings.workspace.trimmingCharacters(in: .whitespacesAndNewlines)
         let apiKey = (try? IOSCredential.read()) ?? ""
         return try Bailian(workspace: workspace, apiKey: apiKey)
-    }
-
-    func setTranscribingPhase(for action: VoiceAction) {
-        phase = .transcribing(action: action)
     }
 
     private func startMetering() {

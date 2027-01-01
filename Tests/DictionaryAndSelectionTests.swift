@@ -20,6 +20,26 @@ final class DictionaryAndSelectionTests: XCTestCase {
         XCTAssertEqual(dictionary.all, ["声落", "Shengluo", "Qwen"])
     }
 
+    func testMappingsNormalizeSeparatorsAndLearningAddsPlainTerms() throws {
+        var dictionary = DictionaryTerms(manual: ["旧词条"])
+        XCTAssertTrue(dictionary.upsertManual(" 深落 -> 声落 "))
+        XCTAssertTrue(dictionary.upsertManual("奥卡 => Orca"))
+        XCTAssertTrue(dictionary.upsertManual("可问 → Qwen"))
+        XCTAssertFalse(dictionary.upsertManual("奥卡 → orca"))
+        XCTAssertFalse(dictionary.upsertManual("只有左侧 ->"))
+        XCTAssertFalse(dictionary.upsertManual("→ 只有右侧"))
+        XCTAssertFalse(dictionary.upsertManual("a -> b → c"))
+        XCTAssertFalse(dictionary.addAutomatic("学到 -> 文本"))
+        XCTAssertFalse(dictionary.addAutomatic("orca"))
+        XCTAssertTrue(dictionary.addAutomatic("学习术语"))
+        XCTAssertEqual(dictionary.automatic, ["学习术语"])
+        let stored = try JSONDecoder().decode(DictionaryTerms.self, from: JSONEncoder().encode(dictionary))
+        XCTAssertEqual(stored.all, ["旧词条", "深落 → 声落", "奥卡 → Orca", "可问 → Qwen", "学习术语"])
+        XCTAssertEqual(DictionaryTerms.recognitionTerms(stored.all), ["旧词条", "声落", "Orca", "Qwen", "学习术语"])
+        XCTAssertEqual(DictionaryTerms.recognitionTerms(["已有词", "Project"]), ["已有词", "Project"])
+        XCTAssertEqual(DictionaryTerms.prompt("基础", terms: ["已有词"]), "基础\n实体词表（人名、项目名和术语）：已有词")
+    }
+
     func testCorrectionOnlyLearnsEditsInsideTheInsertedDraft() {
         let draft = InsertedText(prefix: "说明：", inserted: "请联系 Shnengluo 团队。", suffix: "草稿")
         XCTAssertEqual(draft.correction(in: "说明：请联系 Shengluo 团队。草稿"), "Shengluo")

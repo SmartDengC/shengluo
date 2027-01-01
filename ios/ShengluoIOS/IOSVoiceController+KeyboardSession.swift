@@ -315,7 +315,6 @@ extension IOSVoiceController {
             keyboardCapture = launch
             keyboardReadyPublished = true
             keyboardRecordingStarted = now
-            lastTranscript = nil
             keyboardSessionExpiresAt = now.addingTimeInterval(IOSRecording.maxDuration)
             if settings.voiceKeepAliveDuration != .off {
                 keepAliveExpiresAt = now.addingTimeInterval(max(IOSRecording.maxDuration, settings.voiceKeepAliveDuration.interval))
@@ -336,7 +335,6 @@ extension IOSVoiceController {
                   let deadline = keyboardSessionExpiresAt, now < deadline else { return }
             do {
                 try backgroundRecording.begin()
-                lastTranscript = nil
                 keyboardRecordingStarted = now
                 keyboardSessionExpiresAt = now.addingTimeInterval(IOSRecording.maxDuration)
                 if settings.voiceKeepAliveDuration != .off {
@@ -351,6 +349,17 @@ extension IOSVoiceController {
             guard keyboardRecordingStarted != nil else { return }
             finishKeyboardRecording(launch, at: command.hostTime)
         case .cancel:
+            if keyboardRecordingStarted != nil {
+                let timing = VoiceTiming(action: launch.action, session: String(launch.id.uuidString.prefix(8)))
+                defer { timing.log(textAt: nil) }
+                do {
+                    let audio = try backgroundRecording.finish(at: command.hostTime)
+                    _ = try settings.recordings.begin(audio, request: keyboardRequest(launch))
+                    settings.reloadRecordings()
+                } catch {
+                    Diagnostics.record("ios_history pending_recording_unavailable")
+                }
+            }
             backgroundRecording.discardPending()
             publishKeyboardResponse(.failed, for: launch, message: "听写已取消。")
             clearActiveKeyboardRequest()
@@ -365,32 +374,31 @@ extension IOSVoiceController {
     }
 
     private func finishKeyboardRecording(_ launch: InPlaceVoice.Launch, at hostTime: UInt64 = mach_absolute_time()) {
-        do {
-            let audio = try backgroundRecording.finish(at: hostTime)
-            let task = UIApplication.shared.beginBackgroundTask(withName: "Finish keyboard dictation") { [weak self] in
-                Task { @MainActor in
-                    guard let self, self.keyboardProcessing?.request.id == launch.id else { return }
-                    self.cancelRecording(message: "后台转写超时，请在声落中重试。")
-                }
+        let timing = VoiceTiming(action: launch.action, session: String(launch.id.uuidString.prefix(8)))
+        let task = UIApplication.shared.beginBackgroundTask(withName: "Finish keyboard dictation") { [weak self] in
+            Task { @MainActor in
+                guard let self, self.keyboardProcessing?.request.id == launch.id else { return }
+                self.cancelRecording(message: "后台转写超时，请在声落中重试。")
             }
-            keyboardProcessing = (launch, task)
+        }
+        keyboardProcessing = (launch, task)
+        do {
             settings.reloadFromStore()
+            let request = keyboardRequest(launch)
+            let audio = try backgroundRecording.finish(at: hostTime)
+            let entry = try settings.recordings.begin(audio, request: request)
+            settings.reloadRecordings()
             clearActiveKeyboardRequest()
             if settings.voiceKeepAliveDuration != .off, backgroundRecording.isRunning {
                 extendKeepAlive(duration: settings.voiceKeepAliveDuration)
             } else {
                 shutdownKeyboardSession()
             }
-            let request = VoiceRequest(
-                action: launch.action, smart: false, language: launch.language,
-                languageHint: settings.sourceLanguage, style: settings.textStyle(), selection: nil, readOnly: false
-            )
-            lastRequest = request
-            lastAudio = audio
-            setTranscribingPhase(for: request.action)
             publishKeyboardResponse(.processing, for: launch)
-            runPipeline(audio: audio, request: request, existingTranscript: nil, keyboardLaunch: launch)
+            runPipeline(entry, timing: timing, keyboardLaunch: launch)
         } catch {
+            timing.log(textAt: nil)
+            endKeyboardProcessing(id: launch.id)
             publishKeyboardResponse(.failed, for: launch, message: error.localizedDescription)
             clearActiveKeyboardRequest()
             if settings.voiceKeepAliveDuration != .off, backgroundRecording.isRunning {
@@ -399,6 +407,11 @@ extension IOSVoiceController {
                 shutdownKeyboardSession(message: error.localizedDescription)
             }
         }
+    }
+
+    private func keyboardRequest(_ launch: InPlaceVoice.Launch) -> VoiceRequest {
+        VoiceRequest(action: launch.action, smart: false, language: launch.language,
+                     languageHint: settings.sourceLanguage, style: settings.textStyle(), selection: nil, readOnly: false)
     }
 
     func endKeyboardProcessing(id: UUID) {

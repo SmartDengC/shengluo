@@ -2,6 +2,7 @@ import SwiftUI
 
 struct HistoryView: View {
     @ObservedObject var controller: IOSVoiceController
+    let showVoice: () -> Void
     @ObservedObject private var settings: IOSPreferences
     @StateObject private var playback = HistoryTranslationPlayback()
     @StateObject private var optimizePlayback = HistoryTranslationPlayback()
@@ -9,8 +10,9 @@ struct HistoryView: View {
     @State private var optimizeSession: HistoryOptimizeSession?
     @Environment(\.scenePhase) private var scenePhase
 
-    init(controller: IOSVoiceController) {
+    init(controller: IOSVoiceController, showVoice: @escaping () -> Void) {
         self.controller = controller
+        self.showVoice = showVoice
         self.settings = controller.settings
     }
 
@@ -62,6 +64,7 @@ struct HistoryView: View {
                 }
             }
         }
+        .onAppear { settings.pruneHistory() }
         .onDisappear {
             playback.stop()
             optimizePlayback.stop()
@@ -161,6 +164,19 @@ struct HistoryView: View {
                 .disabled(isBusy || !hasText)
                 .accessibilityLabel("优化")
 
+                if entry.needsRecovery, audioURL != nil {
+                    Button {
+                        controller.retryHistory(entry)
+                        showVoice()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(isBusy)
+                    .accessibilityLabel(entry.originalTranscript == nil ? "重试识别" : "重试处理")
+                }
+
                 Button {
                     controller.copyToClipboard(entry.text)
                 } label: {
@@ -170,15 +186,24 @@ struct HistoryView: View {
                 .frame(width: 28, height: 28)
                 .contentShape(Rectangle())
                 .buttonStyle(.borderless)
+                .disabled(!hasText)
                 .accessibilityLabel("复制")
             }
-            if entry.action == .ask {
+            if entry.action == .ask, hasText {
                 VoiceAnswerView(entry.text)
             } else {
-                Text(entry.text)
+                Text(entry.displayText)
                     .font(.body)
                     .textSelection(.enabled)
             }
+            if let original = entry.originalTranscript, original != entry.text {
+                DisclosureGroup("原始转写") {
+                    Text(original)
+                        .textSelection(.enabled)
+                }
+                .font(.caption)
+            }
+
         }
         .padding(.vertical, 4)
         .swipeActions(edge: .trailing) {

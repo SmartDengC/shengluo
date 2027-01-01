@@ -27,6 +27,10 @@ enum HistoryRetention: String, Codable, CaseIterable, Identifiable {
 }
 
 struct HistoryEntry: Codable, Identifiable {
+    enum RecordingState: String, Codable {
+        case pending, original, completed
+    }
+
     let id: UUID
     let date: Date
     let action: VoiceAction
@@ -35,6 +39,14 @@ struct HistoryEntry: Codable, Identifiable {
     var rating: Int? = nil
     var request: VoiceRequest? = nil
     var translationSpeechLanguage: String? = nil
+    var originalTranscript: String? = nil
+    var recordingState: RecordingState? = nil
+
+    var needsRecovery: Bool { recordingState == .pending || recordingState == .original }
+
+    var displayText: String {
+        recordingState == .pending ? "录音待识别" : text
+    }
 }
 
 enum HistoryOptimizeTarget: String, CaseIterable, Identifiable, Sendable {
@@ -161,7 +173,8 @@ struct HistoryAudio {
 
     func location(for entry: HistoryEntry) -> URL? {
         guard entry.audioFile == entry.id.uuidString + ".wav" else { return nil }
-        let file = directory.appendingPathComponent(entry.id.uuidString + ".wav")
+        let folder = entry.recordingState == nil ? directory : RecordedVoice(audio: self).directory(for: entry.id)
+        let file = folder.appendingPathComponent(entry.id.uuidString + ".wav")
         guard (try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])).map({
             $0.isRegularFile == true && $0.isSymbolicLink != true
         }) == true else { return nil }
@@ -180,5 +193,142 @@ struct HistoryAudio {
                 Diagnostics.record("history audio_cleanup_failure")
             }
         }
+    }
+}
+
+
+@MainActor
+protocol LocalHistoryPreferences: HistoryTextUpdating {
+    var localHistory: LocalHistory { get set }
+    var historyEnabled: Bool { get }
+    var historyRetention: HistoryRetention { get }
+    var keepAudio: Bool { get }
+}
+
+extension LocalHistoryPreferences {
+    var audio: HistoryAudio { localHistory.audio }
+    var recordings: RecordedVoice { RecordedVoice(audio: audio) }
+    var history: [HistoryEntry] { localHistory.entries }
+
+    func reloadRecordings() { localHistory.reload() }
+
+    func pruneHistory(at now: Date = .now) {
+        localHistory.prune(enabled: historyEnabled, cutoff: historyRetention.cutoff(at: now), keepAudio: keepAudio)
+    }
+
+    @discardableResult
+    func record(_ text: String, request: VoiceRequest, audio data: Data?, updating id: UUID? = nil) -> Bool {
+        guard historyEnabled else { return false }
+        pruneHistory()
+        return localHistory.record(text, request: request, audio: data, updating: id, keepAudio: keepAudio)
+    }
+
+    @discardableResult
+    func updateHistoryText(id: UUID, text: String, speechLanguage: String?) -> Bool {
+        localHistory.update(id) {
+            $0.text = text
+            $0.translationSpeechLanguage = speechLanguage
+        }
+    }
+
+    func rateHistory(_ id: UUID, rating: Int?) {
+        guard rating.map({ (1...5).contains($0) }) ?? true else { return }
+        _ = localHistory.update(id) { $0.rating = rating }
+    }
+
+    func deleteHistory(_ id: UUID) {
+        localHistory.delete(id)
+        pruneHistory()
+    }
+
+    func clearHistory() {
+        localHistory.clear()
+        pruneHistory()
+    }
+}
+
+struct LocalHistory {
+    let audio: HistoryAudio
+    private let defaults: UserDefaults
+    private var legacy: [HistoryEntry] {
+        didSet {
+            if let data = try? JSONEncoder().encode(legacy) { defaults.set(data, forKey: "history") }
+        }
+    }
+    private var recorded: [HistoryEntry] = []
+    private var recordings: RecordedVoice { RecordedVoice(audio: audio) }
+
+    var entries: [HistoryEntry] { (legacy + recorded).sorted { $0.date > $1.date } }
+
+    init(defaults: UserDefaults, audio: HistoryAudio) {
+        self.defaults = defaults
+        self.audio = audio
+        legacy = defaults.data(forKey: "history").flatMap { try? JSONDecoder().decode([HistoryEntry].self, from: $0) } ?? []
+    }
+
+    mutating func reload() {
+        recorded = recordings.entries()
+    }
+
+    mutating func record(_ text: String, request: VoiceRequest, audio data: Data?, updating id: UUID?,
+                         keepAudio: Bool) -> Bool {
+        if let id {
+            guard let index = legacy.firstIndex(where: { $0.id == id }), audio.location(for: legacy[index]) != nil else {
+                return false
+            }
+            legacy[index].text = text
+            legacy[index].translationSpeechLanguage = request.translationSpeechLanguage
+            return true
+        }
+        var entry = HistoryEntry(id: UUID(), date: .now, action: request.action, text: text,
+                                 translationSpeechLanguage: request.translationSpeechLanguage)
+        var retained = true
+        if keepAudio, let data {
+            do {
+                entry.audioFile = try audio.save(data, id: entry.id)
+                entry.request = request
+            } catch {
+                retained = false
+                Diagnostics.record("history audio_save_failure")
+            }
+        }
+        legacy.insert(entry, at: 0)
+        return retained
+    }
+
+    mutating func update(_ id: UUID, change: (inout HistoryEntry) -> Void) -> Bool {
+        if recordings.update(id, change: change) {
+            recorded = recordings.entries()
+            return true
+        }
+        guard let index = legacy.firstIndex(where: { $0.id == id }) else { return false }
+        change(&legacy[index])
+        return true
+    }
+
+    mutating func delete(_ id: UUID) {
+        recordings.delete(id)
+        legacy.removeAll { $0.id == id }
+    }
+
+    mutating func clear() {
+        for entry in recordings.entries() { recordings.delete(entry.id) }
+        legacy = []
+    }
+
+    mutating func prune(enabled: Bool, cutoff: Date?, keepAudio: Bool) {
+        var retained = enabled ? legacy.filter { entry in cutoff.map { entry.date > $0 } ?? true } : []
+        for index in retained.indices where retained[index].audioFile != nil {
+            if !keepAudio || audio.location(for: retained[index]) == nil {
+                retained[index].audioFile = nil
+                retained[index].request = nil
+            }
+        }
+        if retained.count != legacy.count || zip(retained, legacy).contains(where: { $0.audioFile != $1.audioFile }) {
+            legacy = retained
+        }
+        audio.prune(keeping: Set(retained.compactMap(\.audioFile)))
+        recordings.prune(enabled: enabled, cutoff: cutoff, keepAudio: keepAudio)
+        recorded = recordings.entries()
     }
 }

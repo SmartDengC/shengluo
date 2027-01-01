@@ -51,6 +51,8 @@
 		F34068C8A305B7E2194B689A /* TextLookup.swift in Sources */ = {isa = PBXBuildFile; fileRef = D12E46A681E395C0F7294678 /* TextLookup.swift */; };
 		EA8CCC70EBEDB2C2B99FE9D3 /* KeyboardRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CE8B5899E9AA54830BF602D /* KeyboardRootView.swift */; };
 		FD542C3A759755D4B982AB2F /* Dictionary.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEB58B30EE9FF4CEF4E76448 /* Dictionary.swift */; };
+		A1B2C3D40001000000000010 /* RecordedVoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40001000000000012 /* RecordedVoice.swift */; };
+		A1B2C3D40001000000000011 /* RecordedVoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40001000000000012 /* RecordedVoice.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -116,6 +118,7 @@
 		E838DE46297CB0839D1874B8 /* Prompts */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Prompts; path = ../Resources/Prompts; sourceTree = SOURCE_ROOT; };
 		E967ED3C833895574A617D76 /* ShengluoIOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ShengluoIOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F78CA15A05880959FFC629CF /* IOSCredential.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = IOSCredential.swift; path = Shared/IOSCredential.swift; sourceTree = SOURCE_ROOT; };
+		A1B2C3D40001000000000012 /* RecordedVoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RecordedVoice.swift; path = ../Sources/RecordedVoice.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -211,6 +214,7 @@
 				4A8846AA8AF9974B9566912F /* PromptLibrary.swift */,
 				2497ECD346DF006CA520ACE2 /* VoiceOptions.swift */,
 				CEB58B30EE9FF4CEF4E76448 /* Dictionary.swift */,
+				A1B2C3D40001000000000012 /* RecordedVoice.swift */,
 				C13C946AE6DED9E2E3D31B3A /* History.swift */,
 				D12E46A681E395C0F7294678 /* TextLookup.swift */,
 				7C4E91A02B8D4F6A91C3E012 /* HistoryTranslationPlayback.swift */,
@@ -334,6 +338,7 @@
 				BB68BA1400B596C56F118360 /* PromptLibrary.swift in Sources */,
 				882D8A5E62AEEE01A2F3AF46 /* VoiceOptions.swift in Sources */,
 				8FFAF52746BAE15EECB8FC90 /* Dictionary.swift in Sources */,
+				A1B2C3D40001000000000010 /* RecordedVoice.swift in Sources */,
 				DD105EF0968D6F382AC1EB7F /* History.swift in Sources */,
 				F34068C8A305B7E2194B689A /* TextLookup.swift in Sources */,
 				DA633901D9BF0EB30A1E3D93 /* Diagnostics.swift in Sources */,
@@ -355,6 +360,7 @@
 				882044FF861DD0DB45B51192 /* PromptLibrary.swift in Sources */,
 				D326AF18D2EAB7B2583342C4 /* VoiceOptions.swift in Sources */,
 				FD542C3A759755D4B982AB2F /* Dictionary.swift in Sources */,
+				A1B2C3D40001000000000011 /* RecordedVoice.swift in Sources */,
 				33C92ED00607675837528179 /* History.swift in Sources */,
 				E23F57B792F4A6D1083A5789 /* TextLookup.swift in Sources */,
 				9E6A13C24DAF618CB3E50234 /* HistoryTranslationPlayback.swift in Sources */,

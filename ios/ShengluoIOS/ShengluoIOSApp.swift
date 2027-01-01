@@ -26,7 +26,7 @@ struct ContentView: View {
                     }
                     .tag(0)
 
-                HistoryView(controller: controller)
+                HistoryView(controller: controller, showVoice: { selectedTab = 0 })
                     .tabItem {
                         Label("历史", systemImage: "clock")
                     }
@@ -75,6 +75,7 @@ struct ContentView: View {
                 controller.stopTranslationPlayback()
                 controller.handleAppDidEnterBackground()
             } else {
+                if scenePhase == .active { controller.settings.pruneHistory() }
                 if scenePhase == .active,
                    keyboardRecordingRequest == nil, !controller.isStartingKeyboardSession,
                    controller.keyboardSessionExpiresAt == nil {

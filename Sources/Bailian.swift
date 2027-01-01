@@ -134,6 +134,7 @@ struct Bailian: Sendable {
         let encoded = audio.base64EncodedString()
         guard encoded.utf8.count < 9_900_000 else { throw VoiceError.oversizedAudio }
         var messages: [[String: Any]] = []
+        let terms = DictionaryTerms.recognitionTerms(terms)
         if !terms.isEmpty {
             messages.append(["role": "system", "content": "实体词表（人名、项目名和术语）：" + terms.joined(separator: "、")])
         }
@@ -151,19 +152,31 @@ struct Bailian: Sendable {
         ])
     }
 
-    func dictationText(_ transcript: String, style: TextStyle, smart: Bool) async throws -> String {
-        guard smart else { return transcript }
-        return try await generate(prompts.render(.polish, style: style), transcript)
+    static func shouldPolish(_ transcript: String, smart: Bool, manualRetry: Bool = false) -> Bool {
+        guard smart else { return false }
+        if manualRetry { return true }
+        let words = transcript.filter { !$0.isWhitespace && !$0.isPunctuation }
+        return words.count > 4 || words.range(of: #"^\p{Han}+$"#, options: .regularExpression) == nil
     }
 
-    func translate(_ transcript: String, to language: TranslationLanguage, style: TextStyle) async throws -> String {
-        try await generate(prompts.render(.translate, style: style, target: language), transcript)
+    func dictationText(_ transcript: String, style: TextStyle, smart: Bool, terms: [String] = [],
+                       manualRetry: Bool = false) async throws -> String {
+        guard Self.shouldPolish(transcript, smart: smart, manualRetry: manualRetry) else { return transcript }
+        return try await generate(DictionaryTerms.prompt(prompts.render(.polish, style: style), terms: terms), transcript)
     }
 
-    func rewrite(_ selection: String, instruction: String, style: TextStyle, readOnly: Bool) async throws -> String {
+    func translate(_ transcript: String, to language: TranslationLanguage, style: TextStyle,
+                   terms: [String] = []) async throws -> String {
+        let prompt = prompts.render(.translate, style: style, target: language)
+        return try await generate(DictionaryTerms.prompt(prompt, terms: terms), transcript)
+    }
+
+    func rewrite(_ selection: String, instruction: String, style: TextStyle, readOnly: Bool,
+                 terms: [String] = []) async throws -> String {
         let input = try JSONEncoder().encode(["selection": selection, "instruction": instruction])
         let template: PromptLibrary.Template = readOnly ? .readSelection : .rewrite
-        return try await generate(prompts.render(template, style: style), String(decoding: input, as: UTF8.self))
+        return try await generate(DictionaryTerms.prompt(prompts.render(template, style: style), terms: terms),
+                                  String(decoding: input, as: UTF8.self))
     }
 
     func ask(_ question: String, style: TextStyle) async throws -> String {
@@ -174,10 +187,7 @@ struct Bailian: Sendable {
                 terms: [String] = []) async throws -> TextLookup {
         let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty else { throw VoiceError.emptyResponse }
-        var prompt = prompts.render(.lookup, style: style, target: language)
-        if !terms.isEmpty {
-            prompt += "\n实体词表（人名、项目名和术语）：" + terms.joined(separator: "、")
-        }
+        let prompt = DictionaryTerms.prompt(prompts.render(.lookup, style: style, target: language), terms: terms)
         return try TextLookup.parse(try await generate(prompt, input))
     }
 
@@ -185,10 +195,8 @@ struct Bailian: Sendable {
                   terms: [String] = [], sourceLanguage: String? = nil) async throws -> HistoryOptimization {
         let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty else { throw VoiceError.emptyResponse }
-        var prompt = prompts.render(.optimize, style: style, goal: target.goal(style: style))
-        if !terms.isEmpty {
-            prompt += "\n实体词表（人名、项目名和术语）：" + terms.joined(separator: "、")
-        }
+        let base = prompts.render(.optimize, style: style, goal: target.goal(style: style))
+        var prompt = DictionaryTerms.prompt(base, terms: terms)
         if let sourceLanguage, !sourceLanguage.isEmpty {
             prompt += "\n原文语种提示：\(sourceLanguage)"
         }

@@ -25,7 +25,7 @@ struct DictionaryView: View {
             List {
                 Section("添加词条") {
                     HStack {
-                        TextField("输入人名、术语或项目名", text: $newTerm)
+                        TextField("输入词条或「错词 → 正词」", text: $newTerm)
                             .submitLabel(.done)
                             .onSubmit(addTerm)
                         Button("添加", action: addTerm)

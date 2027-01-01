@@ -27,7 +27,7 @@ struct HistorySettings: View {
                 HStack(spacing: 12) {
                     Toggle("保留本机历史", isOn: $settings.historyEnabled)
                         .toggleStyle(.switch)
-                        .help("关闭时清空本机文本和音频历史。")
+                        .help("关闭后清理已完成的历史。待恢复的录音仍可在这里查看和删除。")
                     Spacer()
                     Picker("保留时长", selection: $settings.historyRetention) {
                         ForEach(HistoryRetention.allCases) { Text($0.title).tag($0) }
@@ -40,7 +40,7 @@ struct HistorySettings: View {
                     .font(.callout)
                     .toggleStyle(.switch)
                     .disabled(!settings.historyEnabled)
-                    .help("选区改写和解释的重试还会暂存原选区。关闭可删除这些资料。")
+                    .help("此选项适用于已完成的录音。待恢复的录音和重试所需的选区会保留至完成或手动删除。")
             }
 
             if settings.history.isEmpty {
@@ -171,8 +171,8 @@ struct HistorySettings: View {
                         } label: {
                             Image(systemName: "arrow.clockwise")
                         }
-                        .help("重试识别")
-                        .accessibilityLabel("重试识别")
+                        .help(entry.originalTranscript == nil ? "重试识别" : "重试处理")
+                        .accessibilityLabel(entry.originalTranscript == nil ? "重试识别" : "重试处理")
                         .disabled(controller.activeAction != nil)
 
                         Button {
@@ -185,7 +185,7 @@ struct HistorySettings: View {
                     }
 
                     Button {
-                        if copyText(entry.text) {
+                        if copyText(entry.displayText) {
                             copied = entry.id
                             copiedTask?.cancel()
                             copiedTask = Task {
@@ -198,6 +198,7 @@ struct HistorySettings: View {
                         Image(systemName: copied == entry.id ? "checkmark" : "doc.on.doc")
                             .foregroundStyle(copied == entry.id ? AdaptivePalette.ready : Color.secondary)
                     }
+                    .disabled(!hasText)
                     .help(copied == entry.id ? "已复制" : "复制")
                     .accessibilityLabel("复制")
 
@@ -213,12 +214,20 @@ struct HistorySettings: View {
                 .controlSize(.small)
             }
 
-            Text(entry.text)
+            Text(entry.displayText)
                 .font(.system(size: 13))
                 .lineSpacing(3.5)
                 .textSelection(.enabled)
                 .lineLimit(4)
                 .frame(maxWidth: .infinity, alignment: .leading)
+
+            if let original = entry.originalTranscript, original != entry.text {
+                DisclosureGroup("原始转写") {
+                    Text(original)
+                        .textSelection(.enabled)
+                }
+                .font(.caption)
+            }
 
             HStack {
                 Text("效果评分")

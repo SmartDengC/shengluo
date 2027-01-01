@@ -88,7 +88,7 @@ final class IOSRecording: NSObject, AVAudioRecorderDelegate {
         }
     }
 
-    func finish() throws -> Data {
+    func finish<T>(saving: (Data) throws -> T) throws -> T {
         guard let file else {
             deactivateSession()
             throw VoiceError.emptyAudio
@@ -97,7 +97,7 @@ final class IOSRecording: NSObject, AVAudioRecorderDelegate {
         defer { removeFile() }
         let bytes = try Data(contentsOf: file)
         guard bytes.count > 44 else { throw VoiceError.emptyAudio }
-        return bytes
+        return try saving(bytes)
     }
 
     func discard() {
