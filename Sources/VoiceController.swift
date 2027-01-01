@@ -68,10 +68,9 @@ final class VoiceController: ObservableObject {
     private var focusMonitor: Task<Void, Never>?
     private var meterTask: Task<Void, Never>?
     private var operation: Task<Void, Never>?
+    private var activeTiming: VoiceTiming?
     private var generation = UUID()
     private var request: VoiceRequest?
-    private var sessionAudio: Data?
-    private var historyID: UUID?
     private var resultAppPID: pid_t?
     private(set) var inputTrace: Diagnostics.InputTrace?
     private var targetLossReason: String?
@@ -97,18 +96,9 @@ final class VoiceController: ObservableObject {
     private var retryExpiry: Task<Void, Never>?
     private var recordingStarted: Date?
 
-    private enum Work {
-        case recognize(Data)
-        case translate(String)
-        case rewrite(instruction: String)
-        case ask(String)
-    }
-
     private struct Retry {
-        let request: VoiceRequest
-        let work: Work
-        let audio: Data?
-        let historyID: UUID?
+        let entry: HistoryEntry
+        let fromHistory: Bool
     }
 
     func boot() {
@@ -118,6 +108,7 @@ final class VoiceController: ObservableObject {
             if success {
                 self.finishRecording(trigger: "recorder_completed")
             } else {
+                self.preservePendingRecording()
                 self.report(VoiceError.recording)
             }
         }
@@ -164,6 +155,7 @@ final class VoiceController: ObservableObject {
     }
 
     func shutdown() {
+        activeTiming?.log(textAt: nil)
         dismiss()
         corrections.stop()
         hotKeys.stop()
@@ -359,6 +351,11 @@ final class VoiceController: ObservableObject {
     }
 
     func dismiss() {
+        preservePendingRecording()
+        dismissSession()
+    }
+
+    private func dismissSession() {
         resetSession()
         clearRetry()
         presentation = .idle
@@ -378,32 +375,27 @@ final class VoiceController: ObservableObject {
             }
             return
         }
-        startInputTrace(retry.request.action, app: NSWorkspace.shared.frontmostApplication)
+        startInputTrace(retry.entry.action, app: NSWorkspace.shared.frontmostApplication)
         clearRetry()
-        request = retry.request
-        sessionAudio = retry.audio
-        historyID = retry.historyID
-        activeAction = retry.request.action
+        request = retry.entry.request
+        activeAction = retry.entry.action
         monitorFocus()
-        process(retry.work, request: retry.request, manualRetry: true)
+        process(retry.entry, fromHistory: retry.fromHistory, manualRetry: true)
     }
 
     func retryHistory(_ entry: HistoryEntry) {
         guard activeAction == nil else { return }
-        guard let request = entry.request, let file = settings.audio.location(for: entry) else {
+        guard entry.request != nil, settings.audio.location(for: entry) != nil else {
             report(VoiceError.emptyAudio)
             return
         }
         do {
-            let audio = try Data(contentsOf: file)
             dismiss()
             corrections.stop()
-            startInputTrace(request.action, app: NSWorkspace.shared.frontmostApplication)
+            startInputTrace(entry.action, app: NSWorkspace.shared.frontmostApplication)
             try hotKeys.register(.cancel, shortcut: .escape)
-            historyID = entry.id
-            sessionAudio = audio
-            activeAction = request.action
-            process(.recognize(audio), request: request, manualRetry: true)
+            activeAction = entry.action
+            process(entry, fromHistory: true, manualRetry: true)
         } catch {
             report(error)
         }
@@ -505,6 +497,19 @@ final class VoiceController: ObservableObject {
         }
     }
 
+    private func preservePendingRecording() {
+        guard recordingStarted != nil, let request else { return }
+        if case .protected = InputTarget.capture() { return }
+        let timing = VoiceTiming(action: request.action, session: inputTrace?.id ?? UUID().uuidString)
+        defer { timing.log(textAt: nil) }
+        do {
+            _ = try recording.finish { try settings.recordings.begin($0, request: request) }
+            settings.reloadRecordings()
+        } catch {
+            Diagnostics.record("history pending_recording_unavailable")
+        }
+    }
+
     private func finishRecording(trigger: String) {
         guard let request else { return }
         Diagnostics.record("input_recording_finished trigger=\(trigger)", trace: inputTrace)
@@ -514,152 +519,136 @@ final class VoiceController: ObservableObject {
         }
         recordingStarted = nil
         stopMetering()
+        let timing = VoiceTiming(action: request.action, session: inputTrace?.id ?? UUID().uuidString)
         do {
-            let audio = try recording.finish()
-            sessionAudio = audio
-            process(.recognize(audio), request: request)
+            let entry = try recording.finish { try settings.recordings.begin($0, request: request) }
+            settings.reloadRecordings()
+            process(entry, timing: timing)
         } catch {
+            timing.log(textAt: nil)
             report(error)
         }
     }
 
-    private func process(_ work: Work, request: VoiceRequest, manualRetry: Bool = false) {
+    private func process(_ entry: HistoryEntry, fromHistory: Bool = false, manualRetry: Bool = false,
+                         timing: VoiceTiming? = nil) {
+        guard let request = entry.request else { return }
         let token = generation
         let started = ContinuousClock.now
-        let title: String
-        switch work {
-        case .recognize: title = "正在识别"
-        case .translate: title = "正在翻译"
-        case .rewrite: title = "正在处理选区"
-        case .ask: title = "正在生成回答"
-        }
-        presentation = .busy(title, "按 Esc 取消")
+        activeTiming = timing
+        presentation = .busy(entry.originalTranscript == nil ? "正在识别" : "正在处理原始转写", "按 Esc 取消")
         operation = Task { [weak self] in
+            var textAt: ContinuousClock.Instant?
+            defer { timing?.log(textAt: textAt) }
             guard let self else { return }
-            var next = work
-            var transcript: String?
+            var transcript = entry.originalTranscript
             do {
+                try Task.checkCancellation()
                 let client = try self.client()
-                if case .recognize(let audio) = next {
-                    let text = try await client.transcribe(audio, terms: self.settings.dictionary.all,
-                                                           languageHint: request.languageHint)
-                    guard self.generation == token else { return }
-                    transcript = text
-                    switch request.action {
-                    case .dictate:
-                        if Bailian.shouldPolish(text, smart: request.smart, manualRetry: manualRetry) {
-                            self.presentation = .busy("正在整理", "按 Esc 取消")
-                            let polished = try await client.dictationText(text, style: request.style, smart: true, terms: self.settings.dictionary.all, manualRetry: manualRetry)
-                            guard self.generation == token else { return }
-                            await self.deliver(polished, request: request, started: started)
-                        } else {
-                            await self.deliver(text, request: request, started: started)
-                        }
-                        return
-                    case .translate:
-                        next = .translate(text)
-                    case .rewrite:
-                        next = .rewrite(instruction: text)
-                    case .ask:
-                        if let url = VoiceSearch.url(for: text) {
-                            await self.deliver(text, request: request, started: started, searchURL: url)
-                            return
-                        }
-                        next = .ask(text)
+                let terms = self.settings.dictionary.all
+                if transcript == nil {
+                    guard let file = self.settings.audio.location(for: entry) else { throw VoiceError.emptyAudio }
+                    transcript = try await VoiceProcessing.recognize(
+                        Data(contentsOf: file), client: client, request: request, terms: terms, timing: timing,
+                        persist: { original in
+                            guard entry.recordingState != nil else { return original }
+                            let saved = try self.settings.recordings.saveOriginal(original, for: entry.id)
+                            self.settings.reloadRecordings()
+                            return saved
+                        },
+                        checkActive: { guard self.generation == token else { throw CancellationError() } }
+                    )
+                }
+                guard let transcript else { throw VoiceError.emptyResponse }
+                let output = try await VoiceProcessing.process(
+                    transcript, request: request, client: client, terms: terms, manualRetry: manualRetry, timing: timing
+                ) {
+                    let titles: [VoiceAction: String] = [
+                        .dictate: "正在整理", .translate: "正在翻译", .rewrite: "正在处理选区", .ask: "正在生成回答"
+                    ]
+                    self.presentation = .busy(titles[request.action] ?? "正在处理", "按 Esc 取消")
+                }
+                guard self.generation == token, !Task.isCancelled else { return }
+                if !output.polishFailed {
+                    if entry.recordingState != nil {
+                        try self.settings.recordings.complete(entry.id, text: output.text,
+                                                              retainHistory: self.settings.historyEnabled,
+                                                              keepAudio: self.settings.keepAudio)
+                        self.settings.pruneHistory()
+                    } else {
+                        self.settings.record(output.text, request: request, audio: nil, updating: entry.id)
                     }
                 }
-
-                let text: String
-                switch next {
-                case .translate(let source):
-                    self.presentation = .busy("正在翻译", "按 Esc 取消")
-                    text = try await client.translate(source, to: request.language, style: request.style, terms: self.settings.dictionary.all)
-                case .rewrite(let instruction):
-                    guard let selection = request.selection else { return }
-                    self.presentation = .busy("正在处理选区", "按 Esc 取消")
-                    text = try await client.rewrite(selection, instruction: instruction,
-                                                    style: request.style, readOnly: request.readOnly,
-                                                    terms: self.settings.dictionary.all)
-                case .ask(let question):
-                    self.presentation = .busy("正在生成回答", "按 Esc 取消")
-                    text = try await client.ask(question, style: request.style)
-                case .recognize:
-                    return
-                }
-                guard self.generation == token else { return }
-                await self.deliver(text, request: request, started: started)
+                textAt = .now
+                timing?.log(textAt: textAt)
+                await self.deliver(output, request: request, started: started, fromHistory: fromHistory)
             } catch {
-                guard self.generation == token else { return }
-                if request.action == .dictate, let transcript {
-                    await self.deliver(transcript, request: request, started: started, note: "智能整理失败，已保留原始转写。")
-                    return
-                }
-                let pending = Retry(request: request, work: next, audio: self.sessionAudio, historyID: self.historyID)
+                guard self.generation == token, !Task.isCancelled else { return }
+                let saved = self.settings.recordings.read(entry.id) ?? entry
                 self.resetSession()
                 self.sound("Basso")
-                var result = Result(title: "处理失败", detail: error.localizedDescription)
-                switch next {
-                case .recognize:
-                    if let failure = error as? VoiceError {
-                        switch failure {
-                        case .emptyResponse, .oversizedAudio:
-                            self.presentResult(result, reason: "speech_recognition_failed")
-                            return
-                        default: break
-                        }
-                    }
-                    result.retryTitle = "重试识别"
-                case .translate(let source):
-                    result.title = "翻译失败 · 原始转写"
-                    result.text = source
-                    result.retryTitle = "重试翻译"
-                case .rewrite(let instruction):
-                    result.title = "改写失败 · 口述指令"
-                    result.text = instruction
-                    result.retryTitle = "重试选区处理"
-                case .ask(let question):
-                    result.title = "回答失败 · 原始问题"
-                    result.text = question
-                    result.retryTitle = "重试回答"
-                }
-                self.retry = pending
-                self.retryExpiry = Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(600))
-                    guard !Task.isCancelled, let self, case .result(var current) = self.presentation else { return }
-                    self.clearRetry()
-                    current.retryTitle = nil
-                    current.detail = "重试已过期，可重新录音。"
-                    current.diagnosticReason = "retry_expired"
-                    self.presentation = .result(current)
-                }
-                self.presentResult(result, reason: "processing_failed")
+                self.presentFailure(error, entry: saved, transcript: transcript, fromHistory: fromHistory)
             }
         }
     }
 
-    private func deliver(_ text: String, request: VoiceRequest, started: ContinuousClock.Instant,
-                         note: String? = nil, searchURL: URL? = nil) async {
+    private func presentFailure(_ error: Error, entry: HistoryEntry, transcript: String?, fromHistory: Bool) {
+        var result = Result(title: "处理失败", detail: error.localizedDescription)
+        if let transcript {
+            let titles: [VoiceAction: (String, String)] = [
+                .dictate: ("处理失败 · 原始转写", "重试处理"),
+                .translate: ("翻译失败 · 原始转写", "重试翻译"),
+                .rewrite: ("改写失败 · 口述指令", "重试选区处理"),
+                .ask: ("回答失败 · 原始问题", "重试回答")
+            ]
+            let (title, retryTitle) = titles[entry.action] ?? ("处理失败", "重试")
+            result.title = title
+            result.retryTitle = retryTitle
+            result.text = transcript
+        } else {
+            switch error as? VoiceError {
+            case .emptyResponse, .oversizedAudio:
+                presentResult(result, reason: "speech_recognition_failed")
+                return
+            default:
+                result.retryTitle = "重试识别"
+            }
+        }
+        retry = Retry(entry: entry, fromHistory: fromHistory)
+        retryExpiry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(600))
+            guard !Task.isCancelled, let self, case .result(var current) = self.presentation else { return }
+            self.clearRetry()
+            current.retryTitle = nil
+            current.detail = "面板重试已过期，可在历史中重试。"
+            current.diagnosticReason = "retry_expired"
+            self.presentation = .result(current)
+        }
+        presentResult(result, reason: "processing_failed")
+    }
+
+    private func deliver(_ output: VoiceProcessing.Output, request: VoiceRequest, started: ContinuousClock.Instant,
+                         fromHistory: Bool) async {
+        let text = output.text
+        let searchURL = output.searchURL
+        let note = output.polishFailed ? "智能整理失败，已保留原始转写。" : nil
         let duration = started.duration(to: .now).components
         let seconds = Double(duration.seconds) + Double(duration.attoseconds) / 1e18
         let elapsed = String(format: "用时 %.1f 秒", seconds)
-        let update = historyID
-        let retained = settings.record(text, request: request, audio: sessionAudio, updating: update)
-        let audioWarning = settings.historyEnabled && settings.keepAudio && update == nil &&
-            sessionAudio != nil && !retained ? "音频未能保存。" : nil
-        let detail = [note, audioWarning, elapsed].compactMap { $0 }.joined(separator: " · ")
+        let detail = [note, elapsed].compactMap { $0 }.joined(separator: " · ")
         sound("Pop")
 
         if request.action == .rewrite, target?.isEditable == true {
             generation = UUID()
             operation = nil
             self.request = nil
-            sessionAudio = nil
             activeAction = nil
             presentResult(Result(title: "改写预览", detail: detail, text: text, canReplace: true), reason: "rewrite_preview")
             return
         }
 
-        let canInsert = update == nil && (request.action == .dictate || request.action == .translate)
+        let canInsert = output.canInsert(action: request.action, fromHistory: fromHistory) &&
+            (request.action == .dictate || request.action == .translate)
         let token = generation
         var insertion = InputTarget.InsertionResult.failed
         var refillReason = targetLossReason ?? "target_unavailable"
@@ -693,7 +682,7 @@ final class VoiceController: ObservableObject {
         let status: String
         let reason: String
         if searchURL != nil { (status, reason) = ("语音搜索", "voice_search") }
-        else if update != nil, retained { (status, reason) = ("已更新历史结果", "history_updated") }
+        else if fromHistory, note == nil { (status, reason) = ("已更新历史结果", "history_updated") }
         else if request.readOnly { (status, reason) = ("选区结果", "read_only_selection") }
         else if request.action == .ask { (status, reason) = ("回答", "voice_answer") }
         else { (status, reason) = ("可复制结果", canInsert ? refillReason : "refill_not_requested") }
@@ -732,7 +721,7 @@ final class VoiceController: ObservableObject {
 
     private func showProtectedInput() {
         let trace = inputTrace
-        dismiss()
+        dismissSession()
         Diagnostics.record("protected_input_blocked", trace: trace)
         sound("Basso")
         presentResult(Result(title: "当前输入受保护", detail: "请在普通输入框使用语音输入。"),
@@ -743,6 +732,7 @@ final class VoiceController: ObservableObject {
         generation = UUID()
         operation?.cancel()
         operation = nil
+        activeTiming = nil
         recordingStarted = nil
         stopMetering()
         recording.discard()
@@ -750,8 +740,6 @@ final class VoiceController: ObservableObject {
         focusMonitor?.cancel()
         focusMonitor = nil
         request = nil
-        sessionAudio = nil
-        historyID = nil
         activeAction = nil
         hotKeys.unregister(.cancel)
     }

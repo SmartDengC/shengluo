@@ -27,6 +27,10 @@ enum HistoryRetention: String, Codable, CaseIterable, Identifiable {
 }
 
 struct HistoryEntry: Codable, Identifiable {
+    enum RecordingState: String, Codable {
+        case pending, original, completed
+    }
+
     let id: UUID
     let date: Date
     let action: VoiceAction
@@ -35,6 +39,14 @@ struct HistoryEntry: Codable, Identifiable {
     var rating: Int? = nil
     var request: VoiceRequest? = nil
     var translationSpeechLanguage: String? = nil
+    var originalTranscript: String? = nil
+    var recordingState: RecordingState? = nil
+
+    var needsRecovery: Bool { recordingState == .pending || recordingState == .original }
+
+    var displayText: String {
+        recordingState == .pending ? "录音待识别" : text
+    }
 }
 
 enum HistoryOptimizeTarget: String, CaseIterable, Identifiable, Sendable {
@@ -161,7 +173,8 @@ struct HistoryAudio {
 
     func location(for entry: HistoryEntry) -> URL? {
         guard entry.audioFile == entry.id.uuidString + ".wav" else { return nil }
-        let file = directory.appendingPathComponent(entry.id.uuidString + ".wav")
+        let folder = entry.recordingState == nil ? directory : RecordedVoice(audio: self).directory(for: entry.id)
+        let file = folder.appendingPathComponent(entry.id.uuidString + ".wav")
         guard (try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])).map({
             $0.isRegularFile == true && $0.isSymbolicLink != true
         }) == true else { return nil }

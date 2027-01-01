@@ -407,36 +407,57 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     }
 
     private func finishDirectRecording(_ voice: DirectVoiceRequest) async {
+        let timing = VoiceTiming(action: voice.action, session: String(voice.id.uuidString.prefix(8)))
+        var textAt: ContinuousClock.Instant?
+        var original: String?
+        var savedRecording = false
         changeVoiceState(.processing)
         directRecordingLimit?.cancel()
         directRecordingLimit = nil
         defer {
-            directVoice = nil
-            changeVoiceState(.idle)
+            timing.log(textAt: textAt)
+            if directVoice?.id == voice.id {
+                directVoice = nil
+                changeVoiceState(.idle)
+            }
         }
 
         do {
             let audio = try await microphone.finish()
-            Diagnostics.record("kb_direct_transcribing id=\(voice.id.uuidString.prefix(8)) bytes=\(audio.count)")
             let store = AppGroupStore.shared
             let defaults = store.defaults
             func read<T: Decodable>(_ type: T.Type, _ key: String) -> T? {
                 defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(type, from: $0) }
             }
             let terms = read(DictionaryTerms.self, "dictionary")?.all ?? []
-            let sourceLanguage = read(TranslationLanguage.self, "sourceLanguage")
-            let transcript = try await voice.client.transcribe(audio, terms: terms, languageHint: sourceLanguage)
-            let result: String
-            if voice.action == .translate {
-                let variants = read([String: String].self, "languageVariants") ?? [:]
-                let style = TextStyle(tone: nil, description: defaults.string(forKey: "styleDescription") ?? "",
-                                      chinese: variants["zh"] ?? "简体中文", english: variants["en"] ?? "美式英语")
-                result = try await voice.client.translate(transcript, to: voice.language, style: style, terms: terms)
-            } else {
-                result = transcript
-            }
-            let text = result.trimmingCharacters(in: .whitespacesAndNewlines)
+            let variants = read([String: String].self, "languageVariants") ?? [:]
+            let style = TextStyle(tone: nil, description: defaults.string(forKey: "styleDescription") ?? "",
+                                  chinese: variants["zh"] ?? "简体中文", english: variants["en"] ?? "美式英语")
+            let request = VoiceRequest(action: voice.action, smart: false, language: voice.language,
+                                       languageHint: read(TranslationLanguage.self, "sourceLanguage"), style: style,
+                                       selection: nil, readOnly: false)
+            let recordings = RecordedVoice(audio: HistoryAudio(directory: store.sharedAudioDirectory))
+            let entry = try recordings.begin(audio, request: request)
+            savedRecording = true
+            guard directVoice?.id == voice.id else { return }
+            let transcript = try await VoiceProcessing.recognize(
+                audio, client: voice.client, request: request, terms: terms, timing: timing,
+                persist: { try recordings.saveOriginal($0, for: entry.id) },
+                checkActive: { guard self.directVoice?.id == voice.id else { throw CancellationError() } }
+            )
+            original = transcript
+            let output = try await VoiceProcessing.process(
+                transcript, request: request, client: voice.client, terms: terms, manualRetry: false, timing: timing,
+                willProcess: {}
+            )
+            try Task.checkCancellation()
+            guard directVoice?.id == voice.id else { return }
+            let text = output.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { throw VoiceError.emptyResponse }
+            try recordings.complete(entry.id, text: text,
+                                    retainHistory: defaults.object(forKey: "historyEnabled") as? Bool ?? true,
+                                    keepAudio: defaults.bool(forKey: "keepAudio"))
+            textAt = .now
 
             let autoInsert = defaults.object(forKey: "autoInsertFromKeyboard") as? Bool ?? true
             deferredFill = nil
@@ -448,7 +469,14 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
             }
             Diagnostics.record("kb_direct_finished id=\(voice.id.uuidString.prefix(8))")
         } catch {
-            viewModel.voiceNotice = error.localizedDescription
+            guard directVoice?.id == voice.id, !Task.isCancelled else { return }
+            if voice.action == .translate, let original {
+                viewModel.voiceNotice = "翻译失败。原始转写：\(original) · 可在声落历史中重试。"
+            } else if savedRecording {
+                viewModel.voiceNotice = "\(error.localizedDescription) 可在声落历史中重试。"
+            } else {
+                viewModel.voiceNotice = error.localizedDescription
+            }
             Diagnostics.record("kb_direct_transcription_failed id=\(voice.id.uuidString.prefix(8)) domain=\((error as NSError).domain) code=\((error as NSError).code)")
         }
     }

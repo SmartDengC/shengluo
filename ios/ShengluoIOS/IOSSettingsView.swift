@@ -98,6 +98,9 @@ struct IOSSettingsView: View {
                         }
                     }
                     Toggle("保存历史记录", isOn: $settings.historyEnabled)
+                    Text("待恢复的录音会保留至完成或在历史中手动删除。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section("个人风格说明") {
