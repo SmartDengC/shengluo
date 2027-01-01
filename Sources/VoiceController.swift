@@ -549,7 +549,7 @@ final class VoiceController: ObservableObject {
                     case .dictate:
                         if request.smart {
                             self.presentation = .busy("正在整理", "按 Esc 取消")
-                            let polished = try await client.dictationText(text, style: request.style, smart: true)
+                            let polished = try await client.dictationText(text, style: request.style, smart: true, terms: self.settings.dictionary.all)
                             guard self.generation == token else { return }
                             await self.deliver(polished, request: request, started: started)
                         } else {
@@ -573,12 +573,13 @@ final class VoiceController: ObservableObject {
                 switch next {
                 case .translate(let source):
                     self.presentation = .busy("正在翻译", "按 Esc 取消")
-                    text = try await client.translate(source, to: request.language, style: request.style)
+                    text = try await client.translate(source, to: request.language, style: request.style, terms: self.settings.dictionary.all)
                 case .rewrite(let instruction):
                     guard let selection = request.selection else { return }
                     self.presentation = .busy("正在处理选区", "按 Esc 取消")
                     text = try await client.rewrite(selection, instruction: instruction,
-                                                    style: request.style, readOnly: request.readOnly)
+                                                    style: request.style, readOnly: request.readOnly,
+                                                    terms: self.settings.dictionary.all)
                 case .ask(let question):
                     self.presentation = .busy("正在生成回答", "按 Esc 取消")
                     text = try await client.ask(question, style: request.style)

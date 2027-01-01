@@ -6,8 +6,44 @@ struct DictionaryTerms: Codable {
 
     var all: [String] { manual + automatic }
 
+    static func recognitionTerms(_ terms: [String]) -> [String] {
+        var seen = Set<String>()
+        return terms.compactMap { raw in
+            guard let term = parse(raw), seen.insert(key(term.correct)).inserted else { return nil }
+            return term.correct
+        }
+    }
+
+    static func prompt(_ base: String, terms: [String]) -> String {
+        let entries = terms.compactMap { parse($0)?.display }
+        guard !entries.isEmpty else { return base }
+        return base + "\n实体词表（人名、项目名和术语。箭头左侧为误听写法，右侧为正词；只在对应语境中纠正）："
+            + entries.joined(separator: "、")
+    }
+
+    private struct Term {
+        let correct: String
+        var incorrect: String? = nil
+
+        var display: String {
+            incorrect.map { "\($0) → \(correct)" } ?? correct
+        }
+    }
+
+    private static func parse(_ raw: String) -> Term? {
+        guard let value = validated(raw) else { return nil }
+        let parts = value.replacingOccurrences(of: "->", with: "→")
+            .replacingOccurrences(of: "=>", with: "→")
+            .components(separatedBy: "→")
+        guard parts.count > 1 else { return Term(correct: value) }
+        guard parts.count == 2, let incorrect = validated(parts[0]), let correct = validated(parts[1]) else {
+            return nil
+        }
+        return Term(correct: correct, incorrect: incorrect)
+    }
+
     mutating func upsertManual(_ raw: String, replacing old: String? = nil) -> Bool {
-        guard let word = Self.validated(raw),
+        guard let word = Self.parse(raw)?.display,
               !manual.contains(where: { $0 != old && Self.key($0) == Self.key(word) }),
               old == nil || manual.contains(old ?? "") else { return false }
         if let old, let index = manual.firstIndex(of: old) {
@@ -20,22 +56,22 @@ struct DictionaryTerms: Codable {
     }
 
     mutating func addAutomatic(_ raw: String) -> Bool {
-        guard let word = Self.validated(raw),
-              !all.contains(where: { Self.key($0) == Self.key(word) }) else { return false }
-        automatic.append(word)
+        guard let term = Self.parse(raw), term.incorrect == nil,
+              !Self.recognitionTerms(all).contains(where: { Self.key($0) == Self.key(term.correct) }) else { return false }
+        automatic.append(term.correct)
         return true
     }
 
     mutating func importManual(_ words: [String]) -> Int {
         var seen = Set(manual.map(Self.key))
-        let imported = words.compactMap(Self.validated).filter { seen.insert(Self.key($0)).inserted }
+        let imported = words.compactMap { Self.parse($0)?.display }.filter { seen.insert(Self.key($0)).inserted }
         let importedKeys = Set(imported.map(Self.key))
         manual.append(contentsOf: imported)
         automatic.removeAll { importedKeys.contains(Self.key($0)) }
         return imported.count
     }
 
-    private static func key(_ value: String) -> String { value.lowercased() }
+    private static func key(_ value: String) -> String { (parse(value)?.display ?? value).lowercased() }
 
     private static func validated(_ raw: String) -> String? {
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)

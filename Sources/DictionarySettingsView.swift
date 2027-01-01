@@ -118,7 +118,7 @@ struct DictionarySettings: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    TextField(selected == nil ? "输入新词条后回车添加…" : "修改词条内容…", text: $draft)
+                    TextField(selected == nil ? "输入词条或「错词 → 正词」…" : "修改词条内容…", text: $draft)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit(save)
                     Button(selected == nil ? "添加" : "更新", action: save)

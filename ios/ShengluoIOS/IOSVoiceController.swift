@@ -364,11 +364,13 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
                     if request.smart {
                         phase = .processing(action: .dictate)
                     }
-                    output = try await client.dictationText(transcript, style: request.style, smart: request.smart)
+                    output = try await client.dictationText(transcript, style: request.style, smart: request.smart,
+                                                            terms: settings.dictionary.all)
                     detail = request.smart ? "智能听写" : "语音转文字"
                 case .translate:
                     phase = .processing(action: .translate)
-                    output = try await client.translate(transcript, to: request.language, style: request.style)
+                    output = try await client.translate(transcript, to: request.language, style: request.style,
+                                                        terms: settings.dictionary.all)
                     detail = "翻译至\(request.style.target(request.language))"
                 case .rewrite:
                     phase = .processing(action: .rewrite)
@@ -376,7 +378,8 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
                         request.selection ?? "",
                         instruction: transcript,
                         style: request.style,
-                        readOnly: request.readOnly
+                        readOnly: request.readOnly,
+                        terms: settings.dictionary.all
                     )
                     detail = request.readOnly ? "选区总结与解释" : "选区改写"
                 case .ask:

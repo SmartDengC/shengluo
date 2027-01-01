@@ -431,7 +431,7 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
                 let variants = read([String: String].self, "languageVariants") ?? [:]
                 let style = TextStyle(tone: nil, description: defaults.string(forKey: "styleDescription") ?? "",
                                       chinese: variants["zh"] ?? "简体中文", english: variants["en"] ?? "美式英语")
-                result = try await voice.client.translate(transcript, to: voice.language, style: style)
+                result = try await voice.client.translate(transcript, to: voice.language, style: style, terms: terms)
             } else {
                 result = transcript
             }
