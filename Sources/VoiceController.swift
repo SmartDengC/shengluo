@@ -385,7 +385,7 @@ final class VoiceController: ObservableObject {
         historyID = retry.historyID
         activeAction = retry.request.action
         monitorFocus()
-        process(retry.work, request: retry.request)
+        process(retry.work, request: retry.request, manualRetry: true)
     }
 
     func retryHistory(_ entry: HistoryEntry) {
@@ -403,7 +403,7 @@ final class VoiceController: ObservableObject {
             historyID = entry.id
             sessionAudio = audio
             activeAction = request.action
-            process(.recognize(audio), request: request)
+            process(.recognize(audio), request: request, manualRetry: true)
         } catch {
             report(error)
         }
@@ -523,7 +523,7 @@ final class VoiceController: ObservableObject {
         }
     }
 
-    private func process(_ work: Work, request: VoiceRequest) {
+    private func process(_ work: Work, request: VoiceRequest, manualRetry: Bool = false) {
         let token = generation
         let started = ContinuousClock.now
         let title: String
@@ -547,9 +547,9 @@ final class VoiceController: ObservableObject {
                     transcript = text
                     switch request.action {
                     case .dictate:
-                        if request.smart {
+                        if Bailian.shouldPolish(text, smart: request.smart, manualRetry: manualRetry) {
                             self.presentation = .busy("正在整理", "按 Esc 取消")
-                            let polished = try await client.dictationText(text, style: request.style, smart: true, terms: self.settings.dictionary.all)
+                            let polished = try await client.dictationText(text, style: request.style, smart: true, terms: self.settings.dictionary.all, manualRetry: manualRetry)
                             guard self.generation == token else { return }
                             await self.deliver(polished, request: request, started: started)
                         } else {

@@ -152,8 +152,16 @@ struct Bailian: Sendable {
         ])
     }
 
-    func dictationText(_ transcript: String, style: TextStyle, smart: Bool, terms: [String] = []) async throws -> String {
-        guard smart else { return transcript }
+    static func shouldPolish(_ transcript: String, smart: Bool, manualRetry: Bool = false) -> Bool {
+        guard smart else { return false }
+        if manualRetry { return true }
+        let words = transcript.filter { !$0.isWhitespace && !$0.isPunctuation }
+        return words.count > 4 || words.range(of: #"^\p{Han}+$"#, options: .regularExpression) == nil
+    }
+
+    func dictationText(_ transcript: String, style: TextStyle, smart: Bool, terms: [String] = [],
+                       manualRetry: Bool = false) async throws -> String {
+        guard Self.shouldPolish(transcript, smart: smart, manualRetry: manualRetry) else { return transcript }
         return try await generate(DictionaryTerms.prompt(prompts.render(.polish, style: style), terms: terms), transcript)
     }
 

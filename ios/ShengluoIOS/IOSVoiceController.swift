@@ -231,9 +231,9 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
             return
         }
         if let transcript = lastTranscript {
-            runPipeline(audio: lastAudio, request: request, existingTranscript: transcript)
+            runPipeline(audio: lastAudio, request: request, existingTranscript: transcript, manualRetry: true)
         } else if let audio = lastAudio {
-            runPipeline(audio: audio, request: request, existingTranscript: nil)
+            runPipeline(audio: audio, request: request, existingTranscript: nil, manualRetry: true)
         }
     }
 
@@ -331,7 +331,7 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
     }
 
     func runPipeline(audio: Data?, request: VoiceRequest, existingTranscript: String?,
-                     keyboardLaunch: InPlaceVoice.Launch? = nil) {
+                     keyboardLaunch: InPlaceVoice.Launch? = nil, manualRetry: Bool = false) {
         operation?.cancel()
         operation = Task { [weak self] in
             guard let self else { return }
@@ -361,11 +361,11 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
 
                 switch request.action {
                 case .dictate:
-                    if request.smart {
+                    if Bailian.shouldPolish(transcript, smart: request.smart, manualRetry: manualRetry) {
                         phase = .processing(action: .dictate)
                     }
                     output = try await client.dictationText(transcript, style: request.style, smart: request.smart,
-                                                            terms: settings.dictionary.all)
+                                                            terms: settings.dictionary.all, manualRetry: manualRetry)
                     detail = request.smart ? "智能听写" : "语音转文字"
                 case .translate:
                     phase = .processing(action: .translate)
