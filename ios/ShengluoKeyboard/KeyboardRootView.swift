@@ -61,6 +61,7 @@ enum LanguagePickerHitTest {
 }
 
 struct KeyboardRootView: View {
+    enum EnglishInputMode { case letters, numbers, symbols }
     private enum VoiceMode { case dictate, translate }
 
     @ObservedObject var model: KeyboardViewModel
@@ -70,7 +71,7 @@ struct KeyboardRootView: View {
     @State private var voiceMode: VoiceMode = .dictate
     @State var isShifted = false
     @State var isCapsLocked = false
-    @State var showNumbers = false
+    @State var englishInputMode: EnglishInputMode = .letters
     @State var lastShiftTap: Date = .distantPast
     @State private var isPressingMic = false
     @State private var micMoved = false
@@ -145,6 +146,7 @@ struct KeyboardRootView: View {
     var accentSurface: Color { accent.opacity(isDark ? 0.13 : 0.09) }
     var hairline: Color { accent.opacity(isDark ? 0.18 : 0.12) }
     var pickerLanguages: [TranslationLanguage] { Array(model.targetLanguages.prefix(4)) }
+    private var contentHeight: CGFloat { model.needsInputModeSwitchKey ? 200 : 162 }
 
     var body: some View {
         ZStack {
@@ -152,21 +154,26 @@ struct KeyboardRootView: View {
                 header
                     .opacity(isLanguagePickerVisible ? 0 : 1)
 
-                if keyboardPage == .voice {
-                    if !model.hasFullAccess {
-                        fullAccessNotice
-                            .opacity(isLanguagePickerVisible ? 0 : 1)
-                    } else if let pending = model.pendingFill {
-                        pendingButton(pending)
-                            .opacity(isLanguagePickerVisible ? 0 : 1)
-                    }
+                Group {
+                    if keyboardPage == .voice {
+                        VStack(spacing: 8) {
+                            if !model.hasFullAccess {
+                                fullAccessNotice
+                                    .opacity(isLanguagePickerVisible ? 0 : 1)
+                            } else if let pending = model.pendingFill {
+                                pendingButton(pending)
+                                    .opacity(isLanguagePickerVisible ? 0 : 1)
+                            }
 
-                    centerHero
-                    bottomControls
-                        .opacity(isLanguagePickerVisible ? 0 : 1)
-                } else {
-                    englishKeyboard
+                            centerHero
+                            bottomControls
+                                .opacity(isLanguagePickerVisible ? 0 : 1)
+                        }
+                    } else {
+                        englishKeyboard
+                    }
                 }
+                .frame(maxWidth: .infinity, minHeight: contentHeight)
 
                 pageIndicator
                     .opacity(isLanguagePickerVisible ? 0 : 1)

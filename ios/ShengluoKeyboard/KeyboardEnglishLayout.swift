@@ -7,18 +7,38 @@ extension KeyboardRootView {
         let lettersRow3 = ["z", "x", "c", "v", "b", "n", "m"]
         let numbersRow1 = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
         let numbersRow2 = ["-", "/", ":", ";", "(", ")", "$", "&", "@", "\""]
-        let numbersRow3 = [".", ",", "?", "!", "'", "_"]
-        let keyHeight: CGFloat = 34
+        let numbersRow3 = [".", ",", "?", "!", "'"]
+        let symbolsRow1 = ["[", "]", "{", "}", "#", "%", "^", "*", "+", "="]
+        let symbolsRow2 = ["_", "\\", "|", "~", "<", ">", "€", "£", "¥", "•"]
+        let symbolsRow3 = [".", ",", "?", "!", "'"]
+        let keyHeight: CGFloat = model.needsInputModeSwitchKey ? 44 : 36
+        let isLetters = englishInputMode == .letters
+        let isSymbols = englishInputMode == .symbols
+        let row1 = switch englishInputMode {
+        case .letters: lettersRow1
+        case .numbers: numbersRow1
+        case .symbols: symbolsRow1
+        }
+        let row2 = switch englishInputMode {
+        case .letters: lettersRow2
+        case .numbers: numbersRow2
+        case .symbols: symbolsRow2
+        }
+        let row3 = switch englishInputMode {
+        case .letters: lettersRow3
+        case .numbers: numbersRow3
+        case .symbols: symbolsRow3
+        }
         let shiftIcon = isShifted ? "shift.fill" : "shift"
         let shiftLabel = isShifted ? "大写" : "切换大小写"
 
         return VStack(spacing: 6) {
-            keyRow(showNumbers ? numbersRow1 : lettersRow1, height: keyHeight)
-            keyRow(showNumbers ? numbersRow2 : lettersRow2, height: keyHeight)
-                .padding(.horizontal, showNumbers ? 0 : 14)
+            keyRow(row1, height: keyHeight)
+            keyRow(row2, height: keyHeight)
+                .padding(.horizontal, isLetters ? 14 : 0)
 
             HStack(spacing: 5) {
-                if !showNumbers {
+                if isLetters {
                     Button(action: handleShiftTap) {
                         Image(systemName: isCapsLocked ? "capslock.fill" : shiftIcon)
                             .font(.system(size: 15, weight: .semibold))
@@ -31,9 +51,26 @@ extension KeyboardRootView {
                     }
                     .buttonStyle(KeyboardPressStyle())
                     .accessibilityLabel(isCapsLocked ? "大写锁定已开启" : shiftLabel)
+                } else {
+                    Button {
+                        englishInputMode = isSymbols ? .numbers : .symbols
+                    } label: {
+                        Text(isSymbols ? "123" : "#+=")
+                            .font(.footnote.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .foregroundStyle(accent)
+                            .frame(width: 42, height: keyHeight)
+                            .background(secondarySurface, in: RoundedRectangle(cornerRadius: 7))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 7).strokeBorder(hairline)
+                            }
+                    }
+                    .buttonStyle(KeyboardPressStyle())
+                    .accessibilityLabel(isSymbols ? "切换数字" : "切换更多符号")
                 }
 
-                keyRow(showNumbers ? numbersRow3 : lettersRow3, height: keyHeight)
+                keyRow(row3, height: keyHeight)
 
                 Button(action: onBackspace) {
                     Image(systemName: "delete.left")
@@ -51,9 +88,9 @@ extension KeyboardRootView {
 
             HStack(spacing: 6) {
                 Button {
-                    showNumbers.toggle()
+                    englishInputMode = isLetters ? .numbers : .letters
                 } label: {
-                    Text(showNumbers ? "ABC" : "123")
+                    Text(isLetters ? "123" : "ABC")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(accent)
                         .frame(width: 48, height: keyHeight)
@@ -63,7 +100,7 @@ extension KeyboardRootView {
                         }
                 }
                 .buttonStyle(KeyboardPressStyle())
-                .accessibilityLabel(showNumbers ? "切换字母" : "切换数字与符号")
+                .accessibilityLabel(isLetters ? "切换数字与符号" : "切换字母")
 
                 if model.needsInputModeSwitchKey {
                     Button(action: onNextKeyboard) {
@@ -109,10 +146,11 @@ extension KeyboardRootView {
     private func keyRow(_ keys: [String], height: CGFloat) -> some View {
         HStack(spacing: 5) {
             ForEach(keys, id: \.self) { rawKey in
-                let label = (!showNumbers && (isShifted || isCapsLocked)) ? rawKey.uppercased() : rawKey
+                let isLetters = englishInputMode == .letters
+                let label = (isLetters && (isShifted || isCapsLocked)) ? rawKey.uppercased() : rawKey
                 Button {
                     onInsertText(label)
-                    if isShifted && !isCapsLocked {
+                    if isLetters && isShifted && !isCapsLocked {
                         isShifted = false
                     }
                 } label: {
