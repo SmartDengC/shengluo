@@ -21,6 +21,79 @@ final class BailianTests: XCTestCase {
         XCTAssertTrue(library.render(.translate, style: style, target: .english).contains("只输出译文"))
     }
 
+    private static let completion = Data(#"{"choices":[{"message":{"content":"结果"}}]}"#.utf8)
+
+    func testVocabularyRoutingAcrossAllRequestedModels() async throws {
+        let optimized = Data(#"{"choices":[{"message":{"content":"{\"text\":\"结果\"}"}}]}"#.utf8)
+        let stub = Stub(statuses: [200, 200, 200, 200, 200, 200],
+                        bodies: [Self.completion, Self.completion, Self.completion, Self.completion,
+                                 Self.completion, optimized])
+        let client = try Bailian(workspace: "workspace", apiKey: "test-key", log: { _ in }) {
+            try await stub.respond(to: $0)
+        }
+        let terms = ["深落 -> 声落", "奥卡 => Orca", "K8S"]
+        let style = TextStyle()
+        let spoken = "试试声落的听写"
+        _ = try await client.transcribe(Data([1]), terms: terms)
+        _ = try await client.dictationText(spoken, style: style, smart: true, terms: terms)
+        _ = try await client.translate(spoken, to: .english, style: style, terms: terms)
+        _ = try await client.rewrite(spoken, instruction: "润色", style: style, readOnly: false, terms: terms)
+        // The stub response is plain text. Even when lookup parsing rejects it, inspect the outgoing prompt.
+        _ = try? await client.lookup(spoken, to: .english, style: style, terms: terms)
+        _ = try await client.optimize(spoken, target: .original, style: style, terms: terms)
+        let requests = await stub.requests
+        let prompts = try requests.map { request in
+            let messages = try XCTUnwrap(payload(request)["messages"] as? [[String: Any]])
+            return try XCTUnwrap(messages.first?["content"] as? String)
+        }
+        XCTAssertEqual(prompts.count, 6)
+        XCTAssertEqual(prompts.first, "实体词表（人名、项目名和术语）：声落、Orca、K8S")
+        for prompt in prompts.dropFirst() {
+            XCTAssertTrue(prompt.contains("深落 → 声落"))
+            XCTAssertTrue(prompt.contains("奥卡 → Orca"))
+            XCTAssertTrue(prompt.contains("K8S"))
+        }
+    }
+
+    func testNumericGuidanceAndShortChineseBypass() async throws {
+        let library = try PromptLibrary()
+        let style = TextStyle()
+        let polish = library.render(.polish, style: style)
+        let translate = library.render(.translate, style: style, target: .english)
+        for prompt in [polish, translate] {
+            for instruction in ["数量", "数字串", "阿拉伯数字", "前导零", "精度", "单位", "范围", "惯用"] {
+                XCTAssertTrue(prompt.contains(instruction), instruction)
+            }
+        }
+        XCTAssertTrue(polish.contains("三心二意"))
+        XCTAssertTrue(polish.contains("007"))
+        XCTAssertTrue(translate.contains("三番五次"))
+        XCTAssertTrue(translate.contains("1.20–1.40 g"))
+        XCTAssertTrue(Bailian.shouldPolish("测试一下吧", smart: true))
+        XCTAssertTrue(Bailian.shouldPolish("hi", smart: true))
+        XCTAssertTrue(Bailian.shouldPolish("零号007", smart: true))
+
+        let stub = Stub(statuses: [200, 200])
+        let client = try Bailian(workspace: "workspace", apiKey: "test-key", log: { _ in }) {
+            try await stub.respond(to: $0)
+        }
+        let short = " 好的，谢谢！ "
+        let unchanged = try await client.dictationText(short, style: style, smart: true)
+        XCTAssertEqual(unchanged, short)
+        let skipped = await stub.requests
+        XCTAssertTrue(skipped.isEmpty)
+        _ = try await client.dictationText(short, style: style, smart: true, manualRetry: true)
+        _ = try await client.translate(short, to: .english, style: style)
+        let requests = await stub.requests
+        XCTAssertEqual(requests.count, 2)
+        for request in requests {
+            let body = try payload(request)
+            let messages = try XCTUnwrap(body["messages"] as? [[String: String]])
+            XCTAssertEqual(messages.last?["content"], short)
+            XCTAssertNil(body["enable_thinking"])
+        }
+    }
+
     func testASRLanguageAndDictionaryAfterRateLimit() async throws {
         let stub = Stub(statuses: [429, 200])
         let client = try Bailian(workspace: "workspace", apiKey: "test-key", rateLimitDelay: .zero, log: { _ in }) {

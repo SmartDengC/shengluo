@@ -15,10 +15,12 @@ struct DictionaryTerms: Codable {
     }
 
     static func prompt(_ base: String, terms: [String]) -> String {
-        let entries = terms.compactMap { parse($0)?.display }
+        let entries = terms.compactMap(parse)
         guard !entries.isEmpty else { return base }
-        return base + "\n实体词表（人名、项目名和术语。箭头左侧为误听写法，右侧为正词；只在对应语境中纠正）："
-            + entries.joined(separator: "、")
+        let label = entries.contains { $0.incorrect != nil }
+            ? "实体词表（人名、项目名和术语。箭头左侧为误听写法，右侧为正词；只在对应语境中纠正）："
+            : "实体词表（人名、项目名和术语）："
+        return base + "\n" + label + entries.map(\.display).joined(separator: "、")
     }
 
     private struct Term {
