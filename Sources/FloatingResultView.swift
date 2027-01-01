@@ -23,6 +23,7 @@ struct ResultView: View {
                     action: controller.activeAction,
                     level: controller.audioLevel,
                     startedAt: started,
+                    silenceCountdown: controller.silenceCountdown,
                     statusTitle: title,
                     language: controller.translateBannerLanguage,
                     languages: controller.settings.targetLanguages,

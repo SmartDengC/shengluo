@@ -65,12 +65,10 @@ final class Recording: NSObject, AVAudioRecorderDelegate {
         removeFile()
     }
 
-    func normalizedPower() -> Double {
-        guard let recorder, recorder.isRecording else { return 0 }
+    func averagePower() -> Double? {
+        guard let recorder, recorder.isRecording else { return nil }
         recorder.updateMeters()
-        let db = Double(recorder.averagePower(forChannel: 0))
-        let clamped = min(max((db + 46.0) / 38.0, 0.0), 1.0)
-        return pow(clamped, 1.15)
+        return Double(recorder.averagePower(forChannel: 0))
     }
 
     private func stop() {
@@ -85,9 +83,9 @@ final class Recording: NSObject, AVAudioRecorderDelegate {
     }
 
     nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
-        let id = ObjectIdentifier(recorder)
+        let url = recorder.url
         Task { @MainActor in
-            guard let current = self.recorder, ObjectIdentifier(current) == id else { return }
+            guard self.recorder?.url == url else { return }
             onEnd?(flag)
         }
     }

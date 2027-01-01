@@ -49,6 +49,7 @@ final class VoiceController: ObservableObject {
         }
     }
     @Published private(set) var audioLevel: Double = 0
+    @Published private(set) var silenceCountdown: Int?
     @Published private(set) var shortcutError: String?
     @Published private(set) var activeAction: VoiceAction? {
         didSet { if activeAction != nil { historyPlayback.stop() } }
@@ -56,7 +57,7 @@ final class VoiceController: ObservableObject {
     @Published private(set) var microphone = AVCaptureDevice.authorizationStatus(for: .audio)
     @Published private(set) var accessibility = AXIsProcessTrusted()
 
-    let settings = Preferences()
+    let settings: Preferences
     let historyPlayback = HistoryTranslationPlayback()
     private let hotKeys = HotKeys()
     private let recording = Recording()
@@ -99,6 +100,11 @@ final class VoiceController: ObservableObject {
     private struct Retry {
         let entry: HistoryEntry
         let fromHistory: Bool
+        let stopReason: RecordingStopReason?
+    }
+
+    init(settings: Preferences = Preferences()) {
+        self.settings = settings
     }
 
     func boot() {
@@ -106,7 +112,7 @@ final class VoiceController: ObservableObject {
         recording.onEnd = { [weak self] success in
             guard let self, self.recordingStarted != nil else { return }
             if success {
-                self.finishRecording(trigger: "recorder_completed")
+                self.finishRecording(reason: .durationLimit)
             } else {
                 self.preservePendingRecording()
                 self.report(VoiceError.recording)
@@ -198,14 +204,14 @@ final class VoiceController: ObservableObject {
 
     func finishActiveRecording() {
         guard activeAction != nil, recordingStarted != nil else { return }
-        finishRecording(trigger: "panel_button")
+        finishRecording(reason: .panelButton)
     }
 
     func toggle(_ action: VoiceAction) {
         if let activeAction {
             if action == activeAction, recordingStarted != nil {
                 target?.noteRecordingStoppedByShortcut()
-                finishRecording(trigger: "shortcut")
+                finishRecording(reason: .shortcut)
             }
             return
         }
@@ -380,7 +386,7 @@ final class VoiceController: ObservableObject {
         request = retry.entry.request
         activeAction = retry.entry.action
         monitorFocus()
-        process(retry.entry, fromHistory: retry.fromHistory, manualRetry: true)
+        process(retry.entry, fromHistory: retry.fromHistory, manualRetry: true, stopReason: retry.stopReason)
     }
 
     func retryHistory(_ entry: HistoryEntry) {
@@ -423,10 +429,24 @@ final class VoiceController: ObservableObject {
 
     private func startMetering() {
         meterTask?.cancel()
+        let token = generation
+        let seconds = settings.silenceTimeoutSeconds
+        let started = ContinuousClock.now
         meterTask = Task { [weak self] in
+            var timer = RecordingSilenceTimer(seconds: seconds, started: started,
+                                              hardLimit: .seconds(Recording.maxDuration))
             while !Task.isCancelled {
-                guard let self, self.recordingStarted != nil else { return }
-                self.audioLevel = self.recording.normalizedPower()
+                guard let self, self.generation == token, self.recordingStarted != nil,
+                      let decibels = self.recording.averagePower() else { return }
+                let clamped = min(max((decibels + 46.0) / 38.0, 0.0), 1.0)
+                self.audioLevel = pow(clamped, 1.15)
+                switch timer.sample(decibels: decibels, at: .now) {
+                case .recording(let countdown):
+                    if self.silenceCountdown != countdown { self.silenceCountdown = countdown }
+                case .finished(let reason):
+                    self.finishRecording(reason: reason)
+                    return
+                }
                 try? await Task.sleep(for: .milliseconds(45))
             }
         }
@@ -435,6 +455,7 @@ final class VoiceController: ObservableObject {
     private func stopMetering() {
         meterTask?.cancel()
         meterTask = nil
+        silenceCountdown = nil
         audioLevel = 0
     }
 
@@ -510,20 +531,20 @@ final class VoiceController: ObservableObject {
         }
     }
 
-    private func finishRecording(trigger: String) {
-        guard let request else { return }
-        Diagnostics.record("input_recording_finished trigger=\(trigger)", trace: inputTrace)
+    private func finishRecording(reason: RecordingStopReason) {
+        guard recordingStarted != nil, let request else { return }
+        recordingStarted = nil
+        stopMetering()
+        Diagnostics.record("input_recording_finished trigger=\(reason.rawValue)", trace: inputTrace)
         if case .protected = InputTarget.capture() {
             showProtectedInput()
             return
         }
-        recordingStarted = nil
-        stopMetering()
         let timing = VoiceTiming(action: request.action, session: inputTrace?.id ?? UUID().uuidString)
         do {
             let entry = try recording.finish { try settings.recordings.begin($0, request: request) }
             settings.reloadRecordings()
-            process(entry, timing: timing)
+            process(entry, timing: timing, stopReason: reason)
         } catch {
             timing.log(textAt: nil)
             report(error)
@@ -531,7 +552,7 @@ final class VoiceController: ObservableObject {
     }
 
     private func process(_ entry: HistoryEntry, fromHistory: Bool = false, manualRetry: Bool = false,
-                         timing: VoiceTiming? = nil) {
+                         timing: VoiceTiming? = nil, stopReason: RecordingStopReason? = nil) {
         guard let request = entry.request else { return }
         let token = generation
         let started = ContinuousClock.now
@@ -581,18 +602,21 @@ final class VoiceController: ObservableObject {
                 }
                 textAt = .now
                 timing?.log(textAt: textAt)
-                await self.deliver(output, request: request, started: started, fromHistory: fromHistory)
+                await self.deliver(output, request: request, started: started, fromHistory: fromHistory,
+                                   stopReason: stopReason)
             } catch {
                 guard self.generation == token, !Task.isCancelled else { return }
                 let saved = self.settings.recordings.read(entry.id) ?? entry
                 self.resetSession()
                 self.sound("Basso")
-                self.presentFailure(error, entry: saved, transcript: transcript, fromHistory: fromHistory)
+                self.presentFailure(error, entry: saved, transcript: transcript, fromHistory: fromHistory,
+                                    stopReason: stopReason)
             }
         }
     }
 
-    private func presentFailure(_ error: Error, entry: HistoryEntry, transcript: String?, fromHistory: Bool) {
+    private func presentFailure(_ error: Error, entry: HistoryEntry, transcript: String?, fromHistory: Bool,
+                                stopReason: RecordingStopReason?) {
         var result = Result(title: "处理失败", detail: error.localizedDescription)
         if let transcript {
             let titles: [VoiceAction: (String, String)] = [
@@ -614,7 +638,7 @@ final class VoiceController: ObservableObject {
                 result.retryTitle = "重试识别"
             }
         }
-        retry = Retry(entry: entry, fromHistory: fromHistory)
+        retry = Retry(entry: entry, fromHistory: fromHistory, stopReason: stopReason)
         retryExpiry = Task { [weak self] in
             try? await Task.sleep(for: .seconds(600))
             guard !Task.isCancelled, let self, case .result(var current) = self.presentation else { return }
@@ -627,8 +651,8 @@ final class VoiceController: ObservableObject {
         presentResult(result, reason: "processing_failed")
     }
 
-    private func deliver(_ output: VoiceProcessing.Output, request: VoiceRequest, started: ContinuousClock.Instant,
-                         fromHistory: Bool) async {
+    func deliver(_ output: VoiceProcessing.Output, request: VoiceRequest, started: ContinuousClock.Instant,
+                 fromHistory: Bool, stopReason: RecordingStopReason?) async {
         let text = output.text
         let searchURL = output.searchURL
         let note = output.polishFailed ? "智能整理失败，已保留原始转写。" : nil
@@ -637,6 +661,13 @@ final class VoiceController: ObservableObject {
         let elapsed = String(format: "用时 %.1f 秒", seconds)
         let detail = [note, elapsed].compactMap { $0 }.joined(separator: " · ")
         sound("Pop")
+
+        if stopReason?.permitsInputChanges == false {
+            resetSession()
+            presentResult(Result(title: "可复制结果", detail: "静默自动结束 · \(detail)", text: text, searchURL: searchURL),
+                          reason: "silence_timeout")
+            return
+        }
 
         if request.action == .rewrite, target?.isEditable == true {
             generation = UUID()
