@@ -15,17 +15,7 @@ final class Preferences: ObservableObject {
     @Published private(set) var targetLanguages: [TranslationLanguage] { didSet { persist(targetLanguages, as: "targetLanguages") } }
     @Published private(set) var language: TranslationLanguage { didSet { defaults.set(language.rawValue, forKey: "language") } }
     @Published private(set) var dictionary: DictionaryTerms { didSet { persist(dictionary, as: "dictionary") } }
-    @Published private var legacyHistory: [HistoryEntry] { didSet { persist(legacyHistory, as: "history") } }
-    @Published private var recordedHistory: [HistoryEntry] = []
-    var history: [HistoryEntry] {
-        (legacyHistory + recordedHistory).sorted { $0.date > $1.date }
-    }
-
-    var recordings: RecordedVoice { RecordedVoice(audio: audio) }
-
-    func reloadRecordings() {
-        recordedHistory = recordings.entries()
-    }
+    @Published var localHistory: LocalHistory
     @Published private(set) var shortcuts: [VoiceAction: Shortcut] { didSet { persist(shortcuts, as: "shortcuts") } }
     @Published var historyEnabled: Bool {
         didSet {
@@ -46,7 +36,6 @@ final class Preferences: ObservableObject {
         }
     }
 
-    let audio: HistoryAudio
     private let defaults: UserDefaults
 
     struct AppIdentity: Codable, Identifiable, Equatable {
@@ -56,7 +45,7 @@ final class Preferences: ObservableObject {
 
     init(defaults: UserDefaults = .standard, audio: HistoryAudio = HistoryAudio()) {
         self.defaults = defaults
-        self.audio = audio
+        self.localHistory = LocalHistory(defaults: defaults, audio: audio)
         func read<T: Decodable>(_ type: T.Type, _ key: String) -> T? {
             defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(type, from: $0) }
         }
@@ -78,7 +67,6 @@ final class Preferences: ObservableObject {
         historyEnabled = defaults.object(forKey: "historyEnabled") as? Bool ?? true
         historyRetention = HistoryRetention(rawValue: defaults.string(forKey: "historyRetention") ?? "") ?? .week1
         keepAudio = defaults.bool(forKey: "keepAudio")
-        legacyHistory = read([HistoryEntry].self, "history") ?? []
         shortcuts = Shortcut.defaults.merging(read([VoiceAction: Shortcut].self, "shortcuts") ?? [:]) { _, custom in custom }
         pruneHistory()
     }
@@ -132,87 +120,12 @@ final class Preferences: ObservableObject {
 
     func setShortcut(_ shortcut: Shortcut, for action: VoiceAction) { shortcuts[action] = shortcut }
 
-    @discardableResult
-    func record(_ text: String, request: VoiceRequest, audio data: Data?, updating id: UUID?) -> Bool {
-        guard historyEnabled else { return false }
-        pruneHistory()
-        if let id {
-            guard let index = legacyHistory.firstIndex(where: { $0.id == id }),
-                  audio.location(for: legacyHistory[index]) != nil else { return false }
-            legacyHistory[index].text = text
-            legacyHistory[index].translationSpeechLanguage = request.translationSpeechLanguage
-            return true
-        }
-        var entry = HistoryEntry(id: UUID(), date: .now, action: request.action, text: text,
-                                 translationSpeechLanguage: request.translationSpeechLanguage)
-        var retained = true
-        if keepAudio, let data {
-            do {
-                entry.audioFile = try audio.save(data, id: entry.id)
-                entry.request = request
-            } catch {
-                retained = false
-                Diagnostics.record("history audio_save_failure")
-            }
-        }
-        legacyHistory.insert(entry, at: 0)
-        return retained
-    }
-
-    @discardableResult
-    func updateHistoryText(id: UUID, text: String, speechLanguage: String?) -> Bool {
-        if recordings.update(id, change: {
-            $0.text = text
-            $0.translationSpeechLanguage = speechLanguage
-        }) {
-            reloadRecordings()
-            return true
-        }
-        guard let index = legacyHistory.firstIndex(where: { $0.id == id }) else { return false }
-        legacyHistory[index].text = text
-        legacyHistory[index].translationSpeechLanguage = speechLanguage
-        return true
-    }
-
-    func rateHistory(_ id: UUID, rating: Int?) {
-        guard rating.map({ (1...5).contains($0) }) ?? true else { return }
-        if recordings.update(id, change: { $0.rating = rating }) {
-            reloadRecordings()
-            return
-        }
-        guard let index = legacyHistory.firstIndex(where: { $0.id == id }) else { return }
-        legacyHistory[index].rating = rating
-    }
-
-    func deleteHistory(_ id: UUID) {
-        recordings.delete(id)
-        legacyHistory.removeAll { $0.id == id }
-        pruneHistory()
-    }
-
-    func pruneHistory(at now: Date = .now) {
-        let cutoff = historyRetention.cutoff(at: now)
-        var retained = historyEnabled ? legacyHistory.filter { entry in cutoff.map { entry.date > $0 } ?? true } : []
-        for index in retained.indices where retained[index].audioFile != nil {
-            if !keepAudio || audio.location(for: retained[index]) == nil {
-                retained[index].audioFile = nil
-                retained[index].request = nil
-            }
-        }
-        if retained.count != legacyHistory.count || zip(retained, legacyHistory).contains(where: { $0.audioFile != $1.audioFile }) {
-            legacyHistory = retained
-        }
-        audio.prune(keeping: Set(retained.compactMap(\.audioFile)))
-        recordings.prune(enabled: historyEnabled, cutoff: cutoff, keepAudio: keepAudio)
-        reloadRecordings()
-    }
-
     private func persist(_ value: some Encodable, as key: String) {
         if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: key) }
     }
 }
 
-extension Preferences: HistoryTextUpdating {}
+extension Preferences: LocalHistoryPreferences {}
 
 @MainActor
 enum Credential {

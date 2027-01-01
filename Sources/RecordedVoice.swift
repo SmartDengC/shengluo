@@ -165,7 +165,7 @@ enum VoiceProcessing {
     @MainActor
     static func recognize(_ audio: Data, client: Bailian, request: VoiceRequest, terms: [String],
                           timing: VoiceTiming?, persist: (String) throws -> String,
-                          checkActive: () throws -> Void) async throws -> String {
+                          checkActive: (() throws -> Void)? = nil) async throws -> String {
         let transcript: String
         do {
             let start = ContinuousClock.now
@@ -173,13 +173,13 @@ enum VoiceProcessing {
             transcript = try await client.transcribe(audio, terms: terms, languageHint: request.languageHint)
         }
         try Task.checkCancellation()
-        try checkActive()
+        try checkActive?()
         return try persist(transcript)
     }
 
     @MainActor
     static func process(_ transcript: String, request: VoiceRequest, client: Bailian, terms: [String],
-                        manualRetry: Bool, timing: VoiceTiming?, willProcess: () -> Void) async throws -> Output {
+                        manualRetry: Bool, timing: VoiceTiming?, willProcess: (() -> Void)? = nil) async throws -> Output {
         if request.action == .dictate,
            !Bailian.shouldPolish(transcript, smart: request.smart, manualRetry: manualRetry) {
             return Output(text: transcript)
@@ -187,7 +187,7 @@ enum VoiceProcessing {
         if request.action == .ask, let url = VoiceSearch.url(for: transcript) {
             return Output(text: transcript, searchURL: url)
         }
-        willProcess()
+        willProcess?()
         let start = ContinuousClock.now
         defer { timing?.processed(since: start) }
         switch request.action {

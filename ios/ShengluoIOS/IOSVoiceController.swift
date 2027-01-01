@@ -366,7 +366,7 @@ final class IOSVoiceController: NSObject, ObservableObject, AVSpeechSynthesizerD
                             let saved = try self.settings.recordings.saveOriginal(original, for: entry.id)
                             self.settings.reloadRecordings()
                             return saved
-                        }, checkActive: {}
+                        }
                     )
                 }
                 guard let transcript else { throw VoiceError.emptyResponse }

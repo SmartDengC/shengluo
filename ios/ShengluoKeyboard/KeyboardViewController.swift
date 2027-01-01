@@ -447,8 +447,7 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
             )
             original = transcript
             let output = try await VoiceProcessing.process(
-                transcript, request: request, client: voice.client, terms: terms, manualRetry: false, timing: timing,
-                willProcess: {}
+                transcript, request: request, client: voice.client, terms: terms, manualRetry: false, timing: timing
             )
             try Task.checkCancellation()
             guard directVoice?.id == voice.id else { return }

@@ -137,7 +137,7 @@ final class RecordedVoiceTests: XCTestCase {
     }
 
     private func recognize(_ entry: HistoryEntry, store: RecordedVoice, client: Bailian,
-                           checkActive: () throws -> Void = {}) async throws -> String {
+                           checkActive: (() throws -> Void)? = nil) async throws -> String {
         try await VoiceProcessing.recognize(
             wav, client: client, request: XCTUnwrap(entry.request), terms: [], timing: nil,
             persist: { try store.saveOriginal($0, for: entry.id) }, checkActive: checkActive
@@ -146,7 +146,7 @@ final class RecordedVoiceTests: XCTestCase {
 
     private func process(_ transcript: String, request: VoiceRequest, client: Bailian) async throws -> VoiceProcessing.Output {
         try await VoiceProcessing.process(transcript, request: request, client: client, terms: [],
-                                          manualRetry: false, timing: nil, willProcess: {})
+                                          manualRetry: false, timing: nil)
     }
 
     private func request(_ action: VoiceAction) -> VoiceRequest {
