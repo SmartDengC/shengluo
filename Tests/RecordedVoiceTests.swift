@@ -8,6 +8,39 @@ final class RecordedVoiceTests: XCTestCase {
     private let original = "声落的零零七号项目"
     private let polished = "声落的 007 号项目"
 
+    func testSilenceExpiryKeepsRecognizedTextCopyableWithoutRequestingInsertion() async throws {
+        try await withRecordings { store, defaults in
+            let started = ContinuousClock.now
+            var timer = RecordingSilenceTimer(seconds: 60, started: started, hardLimit: .seconds(180))
+            guard case .finished(let reason) = timer.sample(decibels: -80, at: started + .seconds(60)) else {
+                return XCTFail("Expected the silence deadline to stop the recording")
+            }
+            XCTAssertFalse(reason.permitsInputChanges)
+
+            let request = self.request(.dictate)
+            let entry = try store.begin(self.wav, request: request)
+            let recognized = self.original
+            let client = try Bailian(workspace: "workspace", apiKey: "test", log: { _ in }) { url in
+                try Self.response(url, text: recognized)
+            }
+            let transcript = try await self.recognize(entry, store: store, client: client)
+            let output = try await self.process(transcript, request: request, client: client)
+            try store.complete(entry.id, text: output.text, retainHistory: true, keepAudio: false)
+
+            let settings = Preferences(defaults: defaults, audio: store.audio)
+            settings.soundEnabled = false
+            let controller = VoiceController(settings: settings)
+            await controller.deliver(output, request: request, started: started, fromHistory: false, stopReason: reason)
+            XCTAssertEqual(settings.history.first?.text, recognized)
+            guard case .result(let result) = controller.presentation else {
+                return XCTFail("Expected a visible and copyable result")
+            }
+            XCTAssertEqual(result.text, recognized)
+            XCTAssertEqual(result.diagnosticReason, "silence_timeout")
+            XCTAssertFalse(result.canReplace)
+        }
+    }
+
     func testTranscriptAndWAVAreOnDiskBeforePolishAndOriginalSurvivesSuccess() async throws {
         try await withRecordings { store, _ in
             let request = self.request(.dictate)

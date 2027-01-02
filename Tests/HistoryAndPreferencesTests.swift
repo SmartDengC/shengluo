@@ -5,6 +5,15 @@ import XCTest
 
 @MainActor
 final class HistoryAndPreferencesTests: XCTestCase {
+    func testSilenceTimeoutDefaultsToOneMinuteAndPersistsDisabled() async throws {
+        try withPreferences { defaults, audio in
+            let settings = Preferences(defaults: defaults, audio: audio)
+            XCTAssertEqual(settings.silenceTimeoutSeconds, 60)
+            settings.silenceTimeoutSeconds = 0
+            XCTAssertEqual(Preferences(defaults: defaults, audio: audio).silenceTimeoutSeconds, 0)
+        }
+    }
+
     func testLegacyPreferencesAndHistoryMigrate() async throws {
         try withPreferences { defaults, audio in
             defaults.set("chinese", forKey: "language")

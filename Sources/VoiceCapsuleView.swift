@@ -8,6 +8,7 @@ struct OperatingCapsuleStack: View {
     let action: VoiceAction?
     let level: Double
     let startedAt: Date?
+    let silenceCountdown: Int?
     let statusTitle: String
     let language: TranslationLanguage?
     let languages: [TranslationLanguage]
@@ -76,13 +77,22 @@ struct OperatingCapsuleStack: View {
             }
 
             if let startedAt {
-                TimelineView(.periodic(from: startedAt, by: 0.25)) { context in
-                    let elapsed = max(0, Int(context.date.timeIntervalSince(startedAt)))
-                    Text(String(format: "%02d:%02d", elapsed / 60, elapsed % 60))
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(Color.white.opacity(0.68))
-                        .monospacedDigit()
+                Group {
+                    if let silenceCountdown {
+                        Text("静默 \(silenceCountdown) 秒")
+                            .foregroundStyle(.white)
+                            .accessibilityLabel("静默自动结束还剩 \(silenceCountdown) 秒")
+                    } else {
+                        TimelineView(.periodic(from: startedAt, by: 0.25)) { context in
+                            let elapsed = max(0, Int(context.date.timeIntervalSince(startedAt)))
+                            Text(String(format: "%02d:%02d", elapsed / 60, elapsed % 60))
+                                .foregroundStyle(Color.white.opacity(0.68))
+                        }
+                    }
                 }
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
+                .frame(width: 64, alignment: .trailing)
             }
         }
         .padding(.leading, 10)

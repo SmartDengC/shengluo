@@ -291,6 +291,18 @@ private struct GeneralSettingsView: View {
 
                         Divider()
 
+                        Stepper(value: $settings.silenceTimeoutSeconds, in: 0...Int(Recording.maxDuration), step: 1) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("静默自动结束 · \(settings.silenceTimeoutSeconds) 秒")
+                                    .font(.system(size: 13, weight: .medium))
+                                Text("麦克风持续安静时结束录音。0 秒关闭。")
+                                    .font(.caption)
+                                    .foregroundStyle(AdaptivePalette.secondaryText)
+                            }
+                        }
+
+                        Divider()
+
                         VStack(alignment: .leading, spacing: 6) {
                             Text("个人风格")
                                 .font(.system(size: 13, weight: .medium))
