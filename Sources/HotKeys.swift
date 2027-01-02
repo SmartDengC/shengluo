@@ -64,7 +64,8 @@ final class HotKeys {
     private var pressed: Set<UInt32> = []
     private var nextID: UInt32 = 0
     private var handler: EventHandlerRef?
-    var onCommand: ((Command) -> Void)?
+    var onPress: ((Command, TimeInterval) -> Void)?
+    var onRelease: ((Command, TimeInterval) -> Void)?
 
     func start() throws {
         guard handler == nil else { return }
@@ -83,9 +84,10 @@ final class HotKeys {
             let signature = hotKey.signature
             let id = hotKey.id
             let down = GetEventKind(event) == UInt32(kEventHotKeyPressed)
+            let timestamp = GetEventTime(event)
             return MainActor.assumeIsolated {
                 let keys = Unmanaged<HotKeys>.fromOpaque(context).takeUnretainedValue()
-                return keys.receive(signature: signature, id: id, down: down)
+                return keys.receive(signature: signature, id: id, down: down, at: timestamp)
             }
         }, types.count, types, Unmanaged.passUnretained(self).toOpaque(), &handler)
         guard status == noErr else { throw Failure.registration(label: "全局快捷键", status: status) }
@@ -118,14 +120,14 @@ final class HotKeys {
         handler = nil
     }
 
-    private func receive(signature: OSType, id: UInt32, down: Bool) -> OSStatus {
+    private func receive(signature: OSType, id: UInt32, down: Bool, at timestamp: TimeInterval) -> OSStatus {
         guard signature == Self.signature, let command = registrations.first(where: { $0.value.id == id })?.key else {
             return OSStatus(eventNotHandledErr)
         }
         if down {
-            if pressed.insert(id).inserted { onCommand?(command) }
-        } else {
-            pressed.remove(id)
+            if pressed.insert(id).inserted { onPress?(command, timestamp) }
+        } else if pressed.remove(id) != nil {
+            onRelease?(command, timestamp)
         }
         return noErr
     }

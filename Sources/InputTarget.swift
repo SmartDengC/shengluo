@@ -411,90 +411,76 @@ struct InputTarget {
             guard await pasteDirect(text, trace: trace) else { return .failed }
             return windowPaste == nil ? .inserted : .dispatched
         }
-        // Rich web editors may accept AXValue without committing the edit to
-        // their document model. Pasting goes through their normal input events.
-        if allowsPaste, let inserted = await pasteIntoEditor(text, trace: trace) { return inserted ? .inserted : .failed }
-        if let element, role == kAXTextAreaRole, value.isEmpty, Self.settable(element, kAXValueAttribute),
-           case .safe(let current?) = Self.capture(), matches(current), Self.isFrontmost(pid),
-           AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString) == .success {
-            // Web editors can apply AXValue asynchronously. Avoid issuing a second write.
-            let verified = await verifyInsertion(InsertedText(prefix: "", inserted: text, suffix: ""), trace: trace)
+        guard let expected = insertedText(text) else { return .failed }
+        if writeThroughAccessibility(text) {
+            // An accepted AX write may take time to appear. Avoid a second insertion
+            // when the target accepted the first write but cannot verify it.
+            let verified = await verifyInsertion(expected, trace: trace)
             Diagnostics.record(verified ? "input_ax_value_verified" : "input_ax_value_unverified", trace: trace)
             return verified ? .inserted : .failed
         }
-        return replace(with: text) ? .inserted : .failed
+        guard allowsPaste, await pasteIntoEditor(text, expected: expected, trace: trace) else { return .failed }
+        return .inserted
     }
 
-    // Nil means no event was sent, so a direct accessibility write is still safe.
-    private func pasteIntoEditor(_ text: String, trace: Diagnostics.InputTrace?) async -> Bool? {
-        let source = CGEventSource(stateID: .privateState)
-        guard !Self.pasteInProgress, let expected = insertedText(text),
-              let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else { return nil }
-        let pasteboard = NSPasteboard.general
-        guard let clipboard = ClipboardSnapshot(pasteboard), !Task.isCancelled,
-              case .safe(let current?) = Self.capture(), current.allowsPaste, matches(current), Self.isFrontmost(pid),
-              pasteboard.changeCount == clipboard.changeCount else { return nil }
+    private func writeThroughAccessibility(_ text: String) -> Bool {
+        if let element, role == kAXTextAreaRole, value.isEmpty, Self.settable(element, kAXValueAttribute),
+           case .safe(let current?) = Self.capture(), matches(current), Self.isFrontmost(pid) {
+            return AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString) == .success
+        }
+        return replace(with: text)
+    }
 
-        Self.pasteInProgress = true
-        defer { Self.pasteInProgress = false }
-        pasteboard.clearContents()
-        let written = pasteboard.setString(text, forType: .string)
-        let changeCount = pasteboard.changeCount
-        defer { clipboard.restore(to: pasteboard, ifUnchangedSince: changeCount) }
-        guard written, !Task.isCancelled,
-              case .safe(let confirmed?) = Self.capture(), matches(confirmed),
-              Self.isFrontmost(pid), pasteboard.changeCount == changeCount else { return nil }
-        down.flags = .maskCommand
-        up.flags = .maskCommand
-        down.post(tap: .cghidEventTap)
-        up.post(tap: .cghidEventTap)
-
-        // Keep the text available until the target consumes the paste event.
-        let verified = await verifyInsertion(expected, trace: trace)
-        Diagnostics.record(verified ? "input_paste_verified" : "input_paste_unverified", trace: trace)
-        return verified
+    private func pasteIntoEditor(_ text: String, expected: InsertedText, trace: Diagnostics.InputTrace?) async -> Bool {
+        guard case .safe(let current?) = Self.capture(), current.allowsPaste, matches(current) else { return false }
+        return await pasteAutomatically(text, trace: trace, validate: {
+            guard case .safe(let confirmed?) = Self.capture(), matches(confirmed) else { return "editor_changed" }
+            return Self.isFrontmost(pid) ? nil : "frontmost_application_changed"
+        }, afterDispatch: {
+            let verified = await verifyInsertion(expected, trace: trace)
+            Diagnostics.record(verified ? "input_paste_verified" : "input_paste_unverified", trace: trace)
+            return verified
+        })
     }
 
     private func pasteDirect(_ text: String, trace: Diagnostics.InputTrace?) async -> Bool {
-        func blocked(_ reason: String, phase: String = "prepare") -> Bool {
-            Diagnostics.record("input_paste_blocked phase=\(phase) reason=\(reason)", trace: trace)
+        await pasteAutomatically(text, trace: trace, validate: { frontmostWindowFailure() }, afterDispatch: {
+            let duration: Duration = windowPaste == nil ? .milliseconds(160) : .milliseconds(350)
+            // Once the event is posted, allow the recipient time to consume it even if
+            // the voice operation is cancelled.
+            await Task.detached { try? await Task.sleep(for: duration) }.value
+            if windowPaste != nil { Diagnostics.record("input_paste_dispatched", trace: trace) }
+            return true
+        })
+    }
+
+    private func pasteAutomatically(_ text: String, trace: Diagnostics.InputTrace?,
+                                    validate: () -> String?, afterDispatch: () async -> Bool) async -> Bool {
+        func blocked(_ reason: String) -> Bool {
+            Diagnostics.record("input_paste_blocked reason=\(reason)", trace: trace)
             return false
         }
         guard !Self.pasteInProgress else { return blocked("another_paste_in_progress") }
-        if let reason = frontmostWindowFailure() { return blocked(reason) }
         guard AXIsProcessTrusted() else { return blocked("accessibility_permission_missing") }
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.2)
-        if let focused = Self.axElement(app, kAXFocusedUIElementAttribute), Self.isProtected(focused) {
-            return blocked("protected_focus")
-        }
+        if let reason = frontmostWindowFailure() { return blocked(reason) }
         let source = CGEventSource(stateID: .privateState)
         guard let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else {
             return blocked("keyboard_event_unavailable")
         }
-        let pasteboard = NSPasteboard.general
-        guard let clipboard = ClipboardSnapshot(pasteboard) else { return blocked("clipboard_snapshot_unavailable") }
-        guard !Task.isCancelled else { return blocked("cancelled") }
 
         Self.pasteInProgress = true
         defer { Self.pasteInProgress = false }
-        pasteboard.clearContents()
-        let written = pasteboard.setString(text, forType: .string)
-        let changeCount = pasteboard.changeCount
-        defer { clipboard.restore(to: pasteboard, ifUnchangedSince: changeCount) }
-        guard written else { return blocked("clipboard_write_failed", phase: "dispatch") }
-        guard !Task.isCancelled else { return blocked("cancelled", phase: "dispatch") }
-        if let reason = frontmostWindowFailure() { return blocked(reason, phase: "dispatch") }
-        guard pasteboard.changeCount == changeCount else { return blocked("clipboard_changed", phase: "dispatch") }
-        down.flags = .maskCommand
-        up.flags = .maskCommand
-        down.post(tap: .cghidEventTap)
-        up.post(tap: .cghidEventTap)
-        try? await Task.sleep(for: windowPaste == nil ? .milliseconds(160) : .milliseconds(350))
-        if windowPaste != nil { Diagnostics.record("input_paste_dispatched", trace: trace) }
-        return true
+        return await AutomaticPaste.perform(text, on: .general,
+                                            protectedFocus: { Self.probeProtectedFocus(pid: pid) },
+                                            validate: validate, blocked: { _ = blocked($0) }, dispatch: {
+            guard Self.isFrontmost(pid) else { return false }
+            down.flags = .maskCommand
+            up.flags = .maskCommand
+            down.post(tap: .cghidEventTap)
+            up.post(tap: .cghidEventTap)
+            return true
+        }, afterDispatch: afterDispatch)
     }
 
     private func verifyInsertion(_ expected: InsertedText, trace: Diagnostics.InputTrace?) async -> Bool {
@@ -565,6 +551,35 @@ struct InputTarget {
 
     private static func isFrontmost(_ pid: pid_t) -> Bool {
         NSWorkspace.shared.frontmostApplication?.processIdentifier == pid && !IsSecureEventInputEnabled()
+    }
+
+    private static func probeProtectedFocus(pid: pid_t) -> Bool? {
+        if IsSecureEventInputEnabled() { return true }
+        let deadline = ContinuousClock.now + .milliseconds(50)
+        let app = AXUIElementCreateApplication(pid)
+        guard setProbeTimeout(app, until: deadline),
+              var element = axElement(app, kAXFocusedUIElementAttribute) else { return nil }
+        let attributes = [kAXSubroleAttribute, "AXProtectedContent", kAXRoleAttribute, kAXParentAttribute]
+        for _ in 0..<10 {
+            guard setProbeTimeout(element, until: deadline) else { return nil }
+            var result: CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(element, attributes as CFArray, [], &result) == .success,
+                  let values = result as? [Any], values.count == attributes.count else { return nil }
+            if values[0] as? String == kAXSecureTextFieldSubrole || values[1] as? Bool == true { return true }
+            let role = values[2] as? String
+            if role == kAXWindowRole || role == kAXApplicationRole { return false }
+            let parent = values[3] as CFTypeRef
+            guard CFGetTypeID(parent) == AXUIElementGetTypeID() else { return nil }
+            element = parent as! AXUIElement
+        }
+        return nil
+    }
+
+    private static func setProbeTimeout(_ element: AXUIElement, until deadline: ContinuousClock.Instant) -> Bool {
+        let remaining = ContinuousClock.now.duration(to: deadline).components
+        let seconds = Double(remaining.seconds) + Double(remaining.attoseconds) / 1e18
+        guard seconds >= 0.001 else { return false }
+        return AXUIElementSetMessagingTimeout(element, Float(seconds)) == .success
     }
 
     private static func isProtected(_ element: AXUIElement) -> Bool {
@@ -643,43 +658,6 @@ struct InputTarget {
     private static func settable(_ element: AXUIElement, _ attribute: String) -> Bool {
         var settable = DarwinBoolean(false)
         return AXUIElementIsAttributeSettable(element, attribute as CFString, &settable) == .success && settable.boolValue
-    }
-}
-
-@MainActor
-struct ClipboardSnapshot {
-    let changeCount: Int
-    private let items: [NSPasteboardItem]
-
-    init?(_ pasteboard: NSPasteboard) {
-        changeCount = pasteboard.changeCount
-        var copies: [NSPasteboardItem] = []
-        for item in pasteboard.pasteboardItems ?? [] {
-            let copy = NSPasteboardItem()
-            var copiedAny = false
-            for type in item.types where Self.isValidUTI(type.rawValue) {
-                if let data = item.data(forType: type), copy.setData(data, forType: type) {
-                    copiedAny = true
-                }
-            }
-            if copiedAny {
-                copies.append(copy)
-            } else if !item.types.isEmpty {
-                return nil
-            }
-        }
-        guard pasteboard.changeCount == changeCount else { return nil }
-        items = copies
-    }
-
-    private static func isValidUTI(_ raw: String) -> Bool {
-        !raw.isEmpty && raw.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == ".") }
-    }
-
-    func restore(to pasteboard: NSPasteboard, ifUnchangedSince changeCount: Int) {
-        guard pasteboard.changeCount == changeCount else { return }
-        pasteboard.clearContents()
-        if !items.isEmpty { pasteboard.writeObjects(items) }
     }
 }
 

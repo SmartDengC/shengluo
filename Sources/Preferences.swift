@@ -9,6 +9,7 @@ final class Preferences: ObservableObject {
     @Published var silenceTimeoutSeconds: Int {
         didSet { defaults.set(silenceTimeoutSeconds, forKey: "silenceTimeoutSeconds") }
     }
+    @Published var holdToTalk: Bool { didSet { defaults.set(holdToTalk, forKey: "holdToTalk") } }
     @Published var learnTerms: Bool { didSet { defaults.set(learnTerms, forKey: "learnTerms") } }
     @Published var sourceLanguage: TranslationLanguage? { didSet { persist(sourceLanguage, as: "sourceLanguage") } }
     @Published var styleDescription: String { didSet { defaults.set(styleDescription, forKey: "styleDescription") } }
@@ -57,6 +58,7 @@ final class Preferences: ObservableObject {
         soundEnabled = defaults.object(forKey: "soundEnabled") as? Bool ?? true
         silenceTimeoutSeconds = defaults.object(forKey: "silenceTimeoutSeconds") as? Int
             ?? RecordingSilenceTimer.defaultSeconds
+        holdToTalk = defaults.object(forKey: "holdToTalk") as? Bool ?? true
         learnTerms = defaults.object(forKey: "learnTerms") as? Bool ?? true
         sourceLanguage = read(TranslationLanguage.self, "sourceLanguage")
         styleDescription = defaults.string(forKey: "styleDescription") ?? ""

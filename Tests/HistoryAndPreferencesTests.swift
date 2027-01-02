@@ -5,6 +5,16 @@ import XCTest
 
 @MainActor
 final class HistoryAndPreferencesTests: XCTestCase {
+    func testHoldToTalkDefaultsOnAndPersistsDisabled() async throws {
+        try withPreferences { defaults, audio in
+            let settings = Preferences(defaults: defaults, audio: audio)
+            XCTAssertTrue(settings.holdToTalk)
+            XCTAssertEqual(settings.shortcuts, Shortcut.defaults)
+            settings.holdToTalk = false
+            XCTAssertFalse(Preferences(defaults: defaults, audio: audio).holdToTalk)
+        }
+    }
+
     func testSilenceTimeoutDefaultsToOneMinuteAndPersistsDisabled() async throws {
         try withPreferences { defaults, audio in
             let settings = Preferences(defaults: defaults, audio: audio)
