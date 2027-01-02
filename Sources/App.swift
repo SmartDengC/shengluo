@@ -26,6 +26,7 @@ final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var localClickMonitor: Any?
     private var hideTask: Task<Void, Never>?
     private var cleanupTask: Task<Void, Never>?
+    private var panelShowsCapsule = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         controller.boot()
@@ -217,6 +218,7 @@ final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if case .busy(_, _, .some) = state { recording = true }
         updateIcon(recording: recording)
         if case .idle = state {
+            panelShowsCapsule = false
             removeOutsideClickMonitors()
             let wasVisible = panel?.isVisible == true
             panel?.orderOut(nil)
@@ -224,6 +226,11 @@ final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             if wasVisible {
                 Diagnostics.record("voice_panel_hidden trigger=\(trigger)", trace: controller.inputTrace)
             }
+            return
+        }
+
+        // Preparing and recording share one capsule. Replacing the panel here resizes and flashes it.
+        if panelShowsCapsule, case .busy = state, panel?.isVisible == true, panel?.contentView != nil {
             return
         }
 
@@ -259,7 +266,10 @@ final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         )
         let hosting = PanelHostingView(rootView: view)
         window.contentView = hosting
-        window.setContentSize(hosting.fittingSize)
+        hosting.layoutSubtreeIfNeeded()
+        let fitted = hosting.fittingSize
+        let size = fitted.width > 2 && fitted.height > 2 ? fitted : window.frame.size
+        window.setContentSize(size)
         let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main
         if let area = screen?.visibleFrame {
             // Offset downward by shadow padding so the visible card rests 40pt above the screen bottom.
@@ -267,6 +277,7 @@ final class ShengluoApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             window.setFrameOrigin(NSPoint(x: area.midX - window.frame.width / 2, y: area.minY + yOffset))
         }
         window.orderFrontRegardless()
+        if case .busy = state { panelShowsCapsule = true } else { panelShowsCapsule = false }
         switch state {
         case .result(let result):
             installOutsideClickMonitors()

@@ -13,9 +13,16 @@ struct ResultView: View {
     @State private var copied = false
     @State private var copiedTask: Task<Void, Never>?
 
+    private var panelState: VoiceController.Presentation {
+        if case .busy = controller.presentation.automaticPanelState {
+            return controller.presentation.automaticPanelState
+        }
+        return state
+    }
+
     var body: some View {
         Group {
-            switch state {
+            switch panelState {
             case .idle, .menuResult:
                 EmptyView()
             case .busy(let title, _, let started):

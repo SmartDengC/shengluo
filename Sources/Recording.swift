@@ -107,8 +107,9 @@ final class Recording: NSObject, AVAudioRecorderDelegate {
         let microphone = try StreamingMicrophone(url: url, format: format, recognition: recognition)
         self.microphone = microphone
         self.engine = engine
-        input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, time in
-            guard !microphone.capture(buffer, at: time) else { return }
+        // The tap runs on the audio realtime queue. A closure formed in this MainActor
+        // method inherits that isolation and traps (dispatch_assert_queue) on the first buffer.
+        installCaptureTap(on: input, format: format, microphone: microphone) { @Sendable [weak self] in
             Task { @MainActor [weak self] in
                 guard self?.microphone === microphone else { return }
                 self?.onEnd?(false)
@@ -153,5 +154,18 @@ final class Recording: NSObject, AVAudioRecorderDelegate {
 
     nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: (any Error)?) {
         audioRecorderDidFinishRecording(recorder, successfully: false)
+    }
+}
+
+/// Installed outside `Recording` so the tap closure is not MainActor-isolated.
+private func installCaptureTap(
+    on input: AVAudioInputNode,
+    format: AVAudioFormat,
+    microphone: StreamingMicrophone,
+    onFailure: @escaping @Sendable () -> Void
+) {
+    input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, time in
+        guard !microphone.capture(buffer, at: time) else { return }
+        onFailure()
     }
 }

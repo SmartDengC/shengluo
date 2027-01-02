@@ -21,13 +21,6 @@ struct ShortcutSettings: View {
                     subtitle: "在任意应用中按下快捷键开始说话，再按一次结束录音。录音或处理中按 Esc 可随时取消。"
                 )
 
-                SettingsCard(padding: 14) {
-                    Toggle("听写和翻译支持按住说话", isOn: $settings.holdToTalk)
-                    Text("按下开始录音。按住至少 400 毫秒后松手结束，短按则再按一次结束。")
-                        .font(.caption)
-                        .foregroundStyle(AdaptivePalette.secondaryText)
-                }
-
                 SettingsCard(padding: 0) {
                     ForEach(Array(VoiceAction.allCases.enumerated()), id: \.element.id) { index, action in
                         if index > 0 {
