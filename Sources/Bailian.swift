@@ -18,10 +18,11 @@ enum VoiceAction: String, Codable, CaseIterable, Identifiable, Sendable {
 enum VoiceError: LocalizedError {
     case setup, microphone, recording, emptyAudio, oversizedAudio, emptyResponse, invalidResponse
     case audioDownload
-    case service(Int), missingPrompts
+    case service(Int), missingPrompts, segmentLimit
 
     var errorDescription: String? {
         switch self {
+        case .segmentLimit: "原始转写的分段或整理结果超出处理限制。"
         case .missingPrompts: "应用的提示词资源缺失，请重新构建。"
         case .setup: "请在设置中填写北京地域的业务空间 ID 和 API Key。"
         case .microphone: "请在设置中授予麦克风权限。"
@@ -191,6 +192,18 @@ struct Bailian: Sendable {
         return try await generate(DictionaryTerms.prompt(prompts.render(.polish, style: style), terms: terms), transcript)
     }
 
+    #if os(macOS)
+    func polishLongDictation(_ transcript: String, style: TextStyle, terms: [String]) async throws -> String {
+        let prompt = DictionaryTerms.prompt(prompts.renderPolishSegment(style: style), terms: terms)
+        return try await LongDictation.polish(transcript) { segment in
+            var input = ["original": segment.original]
+            if !segment.previousTail.isEmpty { input["previous_original_tail"] = segment.previousTail }
+            let data = try JSONEncoder().encode(input)
+            return try await generate(prompt, String(decoding: data, as: UTF8.self), requireFinal: true)
+        }
+    }
+    #endif
+
     func translate(_ transcript: String, to language: TranslationLanguage, style: TextStyle,
                    terms: [String] = []) async throws -> String {
         let prompt = prompts.render(.translate, style: style, target: language)
@@ -276,12 +289,13 @@ struct Bailian: Sendable {
         return (bytes, url)
     }
 
-    private func generate(_ prompt: String, _ input: String, maxTokens: Int = 8192) async throws -> String {
+    private func generate(_ prompt: String, _ input: String, maxTokens: Int = 8192,
+                          requireFinal: Bool = false) async throws -> String {
         try await complete([
             "model": Self.textModel,
             "messages": [["role": "system", "content": prompt], ["role": "user", "content": input]],
             "max_tokens": maxTokens
-        ])
+        ], requireFinal: requireFinal)
     }
 
     private func complete(_ payload: [String: Any], requireFinal: Bool = false) async throws -> String {

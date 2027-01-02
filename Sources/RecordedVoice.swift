@@ -216,8 +216,16 @@ enum VoiceProcessing {
         defer { timing?.processed(since: start) }
         switch request.action {
         case .dictate:
+            #if os(macOS)
+            let input = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+            if input.count >= LongDictation.threshold {
+                return Output(text: try await client.polishLongDictation(input, style: request.style, terms: terms))
+            }
+            #else
+            let input = transcript
+            #endif
             do {
-                return Output(text: try await client.dictationText(transcript, style: request.style, smart: true,
+                return Output(text: try await client.dictationText(input, style: request.style, smart: true,
                                                                   terms: terms, manualRetry: manualRetry))
             } catch {
                 try Task.checkCancellation()

@@ -79,9 +79,10 @@
 ```mermaid
 flowchart LR
     A["Mac 全局快捷键"] --> B["本机录音"]
-    B --> C["百炼 qwen3-asr-flash 转写"]
-    C -->|"原始转写"| E["输出结果"]
-    C -->|"润色或翻译"| D["百炼 qwen-flash"]
+    B --> C["流式听写 / 整段识别"]
+    C --> P["保存最终原文和录音"]
+    P -->|"原始转写"| E["输出结果"]
+    P -->|"润色或翻译"| D["百炼 qwen-flash"]
     D --> E
     E --> F{"原输入位置仍有效？"}
     F -->|"是"| G["填入原输入框"]
@@ -99,6 +100,8 @@ flowchart LR
 - 官方实时音频表未限制该模型的总大小或时长。业务空间专属入口的请求超时为 3600 秒，应用提前 30 秒停录以留出收尾时间。心跳参数支持持续发送静音时维持连接，服务端可能在 23 秒内未收到消息时断开。北京默认额度为每分钟 1200 次和 200 路并发。 [音频规格](https://help.aliyun.com/zh/model-studio/real-time-speech-recognition-user-guide) [专属域名](https://help.aliyun.com/zh/model-studio/regions/) [错误码](https://help.aliyun.com/zh/model-studio/error-code-start) [限流](https://help.aliyun.com/zh/model-studio/rate-limit)
 - 建连失败、流断线、音频不连续或转写未收尾时，用完整 WAV 回退到 `qwen3-asr-flash`。该模型官方上限为 10 MB 和 5 分钟，应用对 Base64 和 JSON 请求体保留上传限制。超限时保留 WAV 并在面板提示。 [整段识别限制](https://help.aliyun.com/zh/model-studio/non-realtime-speech-recognition-user-guide)
 - 上述协议为官方支持范围。离线测试验证客户端收尾与回退，实际业务空间的模型权限、热词效果、长录音稳定性和真机延迟需在目标环境验证。
+
+Mac 智能整理在去掉首尾空白后从 1800 字符起分段，目标每段约 850 字符，同时最多处理 3 段。每段只附带相邻上一段原文的最后 160 字符。段落和列表按原顺序合并。任一段失败时保留原始转写供复制或重试。
 
 ## 项目结构
 

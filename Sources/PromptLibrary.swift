@@ -29,6 +29,17 @@ struct PromptLibrary: Sendable {
         }
     }
 
+    #if os(macOS)
+    func renderPolishSegment(style: TextStyle) -> String {
+        render(.polish, style: style) + """
+
+        本次用户消息是 JSON。只整理 original 字段中的口述稿。previous_original_tail 是紧邻上一段的原文末尾，
+        只用于理解衔接和专名，不得整理、复述或合并到输出中。保留段内空行、列表换行和原有列表编号。
+        只输出本段整理后的正文，不添加标题、段落编号、引言或总结。
+        """
+    }
+    #endif
+
     func render(_ template: Template, style: TextStyle, target: TranslationLanguage? = nil,
                 goal: String? = nil) -> String {
         var prompt = templates[template] ?? ""
