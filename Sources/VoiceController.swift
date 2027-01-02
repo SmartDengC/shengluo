@@ -355,7 +355,11 @@ final class VoiceController: ObservableObject {
             }
             do {
                 self.sound("Tink")
-                try self.recording.start()
+                let recognition = action == .dictate
+                    ? try? self.client().startRealtime(terms: self.settings.dictionary.all,
+                                                       languageHint: self.request?.languageHint)
+                    : nil
+                try self.recording.start(recognition: recognition)
                 let now = Date.now
                 self.recordingStarted = now
                 self.startMetering()
@@ -456,9 +460,10 @@ final class VoiceController: ObservableObject {
         let token = generation
         let seconds = settings.silenceTimeoutSeconds
         let started = ContinuousClock.now
+        let durationLimit = recording.durationLimit
         meterTask = Task { [weak self] in
             var timer = RecordingSilenceTimer(seconds: seconds, started: started,
-                                              hardLimit: .seconds(Recording.maxDuration))
+                                              hardLimit: .seconds(durationLimit))
             while !Task.isCancelled {
                 guard let self, self.generation == token, self.recordingStarted != nil,
                       let decibels = self.recording.averagePower() else { return }
@@ -569,7 +574,7 @@ final class VoiceController: ObservableObject {
         do {
             let entry = try recording.finish { try settings.recordings.begin($0, request: request) }
             settings.reloadRecordings()
-            process(entry, timing: timing, stopReason: reason)
+            process(entry, timing: timing, stopReason: reason, recognition: recording.takeRecognition())
         } catch {
             timing.log(textAt: nil)
             report(error)
@@ -577,7 +582,8 @@ final class VoiceController: ObservableObject {
     }
 
     private func process(_ entry: HistoryEntry, fromHistory: Bool = false, manualRetry: Bool = false,
-                         timing: VoiceTiming? = nil, stopReason: RecordingStopReason? = nil) {
+                         timing: VoiceTiming? = nil, stopReason: RecordingStopReason? = nil,
+                         recognition: RealtimeRecognition? = nil) {
         guard let request = entry.request else { return }
         let token = generation
         let started = ContinuousClock.now
@@ -585,7 +591,10 @@ final class VoiceController: ObservableObject {
         presentation = .busy(entry.originalTranscript == nil ? "正在识别" : "正在处理原始转写", "按 Esc 取消")
         operation = Task { [weak self] in
             var textAt: ContinuousClock.Instant?
-            defer { timing?.log(textAt: textAt) }
+            defer {
+                recognition?.cancel()
+                timing?.log(textAt: textAt)
+            }
             guard let self else { return }
             var transcript = entry.originalTranscript
             do {
@@ -595,7 +604,9 @@ final class VoiceController: ObservableObject {
                 if transcript == nil {
                     guard let file = self.settings.audio.location(for: entry) else { throw VoiceError.emptyAudio }
                     transcript = try await VoiceProcessing.recognize(
-                        Data(contentsOf: file), client: client, request: request, terms: terms, timing: timing,
+                        client: client, request: request, terms: terms, timing: timing,
+                        finalized: recognition.map { session in { try await session.finish() } },
+                        loadAudio: { try Data(contentsOf: file, options: .mappedIfSafe) },
                         persist: { original in
                             guard entry.recordingState != nil else { return original }
                             let saved = try self.settings.recordings.saveOriginal(original, for: entry.id)
@@ -657,6 +668,9 @@ final class VoiceController: ObservableObject {
         } else {
             switch error as? VoiceError {
             case .emptyResponse, .oversizedAudio:
+                if case .oversizedAudio = error as? VoiceError, entry.audioFile != nil {
+                    result.detail = "录音超出百炼整段识别大小限制。已保留 WAV，可在历史中查看。"
+                }
                 presentResult(result, reason: "speech_recognition_failed")
                 return
             default:

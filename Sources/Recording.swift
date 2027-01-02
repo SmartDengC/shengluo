@@ -7,12 +7,17 @@ final class Recording: NSObject, AVAudioRecorderDelegate {
     private static let prefix = "com.shengluo.recording-"
     private var recorder: AVAudioRecorder?
     private var file: URL?
+    private var engine: AVAudioEngine?
+    private var microphone: StreamingMicrophone?
+    private var inputObserver: NSObjectProtocol?
+    private(set) var recognition: RealtimeRecognition?
+    var durationLimit: Int { microphone == nil ? Int(Self.maxDuration) : RealtimeRecognition.captureLimit }
     var onEnd: ((Bool) -> Void)?
 
     static func removeAbandonedAudio() {
         let manager = FileManager.default
         let directory = manager.temporaryDirectory
-        let cutoff = Date.now.addingTimeInterval(-maxDuration - 60)
+        let cutoff = Date.now.addingTimeInterval(-Double(RealtimeRecognition.captureLimit) - 60)
         let files = try? manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])
         for file in files ?? [] where file.lastPathComponent.hasPrefix(prefix) && file.pathExtension == "wav" {
             if let date = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
@@ -22,15 +27,21 @@ final class Recording: NSObject, AVAudioRecorderDelegate {
         }
     }
 
-    func start() throws {
+    func start(recognition: RealtimeRecognition? = nil) throws {
+        self.recognition = recognition
         let name = Self.prefix + UUID().uuidString + ".wav"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         guard FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+            discard()
             throw VoiceError.recording
         }
         file = url
 
         do {
+            if let recognition {
+                try startEngine(url: url, recognition: recognition)
+                return
+            }
             let recorder = try AVAudioRecorder(url: url, settings: [
                 AVFormatIDKey: kAudioFormatLinearPCM,
                 AVSampleRateKey: 16_000,
@@ -54,24 +65,74 @@ final class Recording: NSObject, AVAudioRecorderDelegate {
     func finish<T>(saving: (Data) throws -> T) throws -> T {
         guard let file else { throw VoiceError.emptyAudio }
         stop()
-        defer { removeFile() }
-        let bytes = try Data(contentsOf: file)
-        guard bytes.count > 44 else { throw VoiceError.emptyAudio }
-        return try saving(bytes)
+        let bytes = try Data(contentsOf: file, options: .mappedIfSafe)
+        guard bytes.count > 44 else {
+            removeFile()
+            throw VoiceError.emptyAudio
+        }
+        do {
+            let saved = try saving(bytes)
+            removeFile()
+            return saved
+        } catch {
+            // Leave the WAV at its private temporary path if durable persistence failed.
+            self.file = nil
+            throw error
+        }
     }
 
     func discard() {
+        recognition?.cancel()
+        recognition = nil
         stop()
         removeFile()
     }
 
+    func takeRecognition() -> RealtimeRecognition? {
+        defer { recognition = nil }
+        return recognition
+    }
+
     func averagePower() -> Double? {
+        if let microphone { return microphone.averagePower }
         guard let recorder, recorder.isRecording else { return nil }
         recorder.updateMeters()
         return Double(recorder.averagePower(forChannel: 0))
     }
 
+    private func startEngine(url: URL, recognition: RealtimeRecognition) throws {
+        let engine = AVAudioEngine()
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        let microphone = try StreamingMicrophone(url: url, format: format, recognition: recognition)
+        self.microphone = microphone
+        self.engine = engine
+        input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, time in
+            guard !microphone.capture(buffer, at: time) else { return }
+            Task { @MainActor [weak self] in
+                guard self?.microphone === microphone else { return }
+                self?.onEnd?(false)
+            }
+        }
+        inputObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
+                                                              object: engine, queue: nil) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard self?.microphone === microphone else { return }
+                recognition.invalidate()
+                self?.onEnd?(false)
+            }
+        }
+        try engine.start()
+    }
+
     private func stop() {
+        if let inputObserver { NotificationCenter.default.removeObserver(inputObserver) }
+        inputObserver = nil
+        engine?.inputNode.removeTap(onBus: 0)
+        engine?.stop()
+        engine = nil
+        microphone?.finish()
+        microphone = nil
         recorder?.delegate = nil
         recorder?.stop()
         recorder = nil

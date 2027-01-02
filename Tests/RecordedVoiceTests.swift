@@ -152,6 +152,61 @@ final class RecordedVoiceTests: XCTestCase {
         }
     }
 
+    func testRealtimeFailureFallsBackAfterWAVSaveAndPersistsOnlyFinalOriginal() async throws {
+        try await withRecordings { store, _ in
+            let request = self.request(.dictate)
+            let wav = self.wav
+            let original = self.original
+            for mode in [ScriptedRecognitionSocket.Mode.startupFailure, .disconnect, .unfinished, .normal] {
+                let audio = mode == .normal
+                    ? Data(repeating: 0x41, count: Bailian.maxAudioBase64Bytes / 4 * 3 + 1) : wav
+                let pending = try store.begin(audio, request: request)
+                let file = try XCTUnwrap(store.audio.location(for: pending))
+                let socket = ScriptedRecognitionSocket(mode)
+                let stream = RealtimeRecognition(socket: socket, terms: [], languageHint: nil, id: "test")
+                stream.append(.init(offset: 0, pcm: Data([0, 0])))
+                let client = try Bailian(workspace: "workspace", apiKey: "test", log: { _ in }) { request in
+                    XCTAssertNotEqual(mode, .normal)
+                    XCTAssertEqual(try Data(contentsOf: file), wav)
+                    XCTAssertEqual(store.read(pending.id)?.recordingState, .pending)
+                    let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
+                    XCTAssertEqual(payload["model"] as? String, "qwen3-asr-flash")
+                    return try Self.response(request, text: original)
+                }
+                let text = try await VoiceProcessing.recognize(client: client, request: request, terms: [], timing: nil,
+                    finalized: { try await stream.finish() }, loadAudio: {
+                        XCTAssertNotEqual(mode, .normal)
+                        return try Data(contentsOf: file)
+                    }, persist: { try store.saveOriginal($0, for: pending.id) })
+                let expected = mode == .normal ? "Hello world." : original
+                XCTAssertEqual(text, expected)
+                XCTAssertEqual(store.read(pending.id)?.originalTranscript, expected)
+                XCTAssertEqual(store.read(pending.id)?.recordingState, .original)
+            }
+        }
+    }
+
+    func testUnsupportedFallbackLeavesWAVAndSkipsUpload() async throws {
+        try await withRecordings { store, _ in
+            let request = self.request(.dictate)
+            let wav = Data(repeating: 0x41, count: Bailian.maxAudioBase64Bytes / 4 * 3 + 1)
+            let pending = try store.begin(wav, request: request)
+            let file = try XCTUnwrap(store.audio.location(for: pending))
+            let client = try Bailian(workspace: "workspace", apiKey: "test", log: { _ in }) { _ in
+                XCTFail("Oversized fallback must not leave the device")
+                throw VoiceError.invalidResponse
+            }
+            do {
+                _ = try await VoiceProcessing.recognize(client: client, request: request, terms: [], timing: nil,
+                    finalized: { throw RealtimeRecognition.Failure.unfinished }, loadAudio: { try Data(contentsOf: file) },
+                    persist: { try store.saveOriginal($0, for: pending.id) })
+                XCTFail("Expected unsupported fallback")
+            } catch VoiceError.oversizedAudio {}
+            XCTAssertEqual(store.read(pending.id)?.recordingState, .pending)
+            XCTAssertEqual(try Data(contentsOf: file), wav)
+        }
+    }
+
     func testTimingLogsOnceAndContainsOnlyTimingMetadata() async throws {
         try await withRecordings { store, _ in
             Diagnostics.setLogDirectory(store.audio.directory)
@@ -200,7 +255,7 @@ final class RecordedVoiceTests: XCTestCase {
 
     nonisolated private static func response(_ request: URLRequest, text: String, status: Int = 200) throws
     -> (Data, URLResponse) {
-        let body = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": text]]]])
+        let body = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": text], "finish_reason": "stop"]]])
         let response = try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: status,
                                                      httpVersion: nil, headerFields: nil))
         return (body, response)
