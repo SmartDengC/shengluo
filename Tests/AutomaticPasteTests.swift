@@ -112,6 +112,20 @@ final class AutomaticPasteTests: XCTestCase {
         XCTAssertNil(pasteboard.data(forType: transient))
     }
 
+    func testTargetLostDuringFocusProbePreventsDispatch() async {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        XCTAssertTrue(pasteboard.setString("original", forType: .string))
+
+        let inserted = await AutomaticPaste.perform("temporary", on: pasteboard, protectedFocus: { nil },
+                                                    validate: { nil }, isCurrent: { false },
+                                                    blocked: { XCTAssertEqual($0, "target_unavailable_at_dispatch") },
+                                                    dispatch: { XCTFail("Sent paste after target changed") },
+                                                    afterDispatch: { false })
+        XCTAssertFalse(inserted)
+        XCTAssertEqual(pasteboard.string(forType: .string), "original")
+    }
+
     func testClipboardChangeBeforeDispatchPreventsRollback() async {
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }

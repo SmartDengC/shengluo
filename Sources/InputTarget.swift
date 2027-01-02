@@ -473,7 +473,8 @@ struct InputTarget {
         defer { Self.pasteInProgress = false }
         return await AutomaticPaste.perform(text, on: .general,
                                             protectedFocus: { Self.probeProtectedFocus(pid: pid) },
-                                            validate: validate, blocked: { _ = blocked($0) }, dispatch: {
+                                            validate: validate, isCurrent: { Self.isFrontmost(pid) },
+                                            blocked: { _ = blocked($0) }, dispatch: {
             down.flags = .maskCommand
             up.flags = .maskCommand
             down.post(tap: .cghidEventTap)
