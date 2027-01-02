@@ -51,7 +51,7 @@
 ## 使用
 
 1. 打开声落设置，授予麦克风和辅助功能权限。填入百炼华北 2（北京）的业务空间 ID（或旧版域名 `dashscope.aliyuncs.com`）和 API Key，保存后点「测试文本服务」确认连通。
-2. 在输入框按 `⌥⇧D` 听写，或按 `⌥⇧T` 翻译。再按一次结束，按 `Esc` 取消。单次录音最多 3 分钟。
+2. 在输入框按 `⌥⇧D` 听写，或按 `⌥⇧T` 翻译。再按一次结束，按 `Esc` 取消。北京业务空间的 Mac 听写最长 59 分 30 秒。其他语音模式及使用自定义非北京业务空间主机的录音最长 3 分钟。
 3. 选中文字后按 `⌥⇧R`，口述改写要求，再按一次结束。预览后确认替换。选中只读文字时，也可口述「总结一下」或「解释一下」。
 4. 按 `⌥⇧A` 开始问答。说「搜索…」后可在面板确认打开浏览器。
 5. 输入位置变化或应用无法写入时，从结果面板复制文本。翻译失败时可复制原始转写或单独重试。
@@ -79,9 +79,10 @@
 ```mermaid
 flowchart LR
     A["Mac 全局快捷键"] --> B["本机录音"]
-    B --> C["百炼 qwen3-asr-flash 转写"]
-    C -->|"原始转写"| E["输出结果"]
-    C -->|"润色或翻译"| D["百炼 qwen-flash"]
+    B --> C["流式听写 / 整段识别"]
+    C --> P["保存最终原文和录音"]
+    P -->|"原始转写"| E["输出结果"]
+    P -->|"润色或翻译"| D["百炼 qwen-flash"]
     D --> E
     E --> F{"原输入位置仍有效？"}
     F -->|"是"| G["填入原输入框"]
@@ -89,8 +90,18 @@ flowchart LR
 ```
 
 - **Mac 客户端**　SwiftUI + AppKit 原生菜单栏应用，通过 macOS 辅助功能核对焦点并回填文字。Intel 与 Apple 芯片共用一个 Universal `.app`。
-- **识别与文本处理**　停止录音后提交整段音频，客户端直连百炼北京地域，先 ASR 转写再按模式调用文本模型。失败时可回取已有转写或重试。
+- **识别与文本处理**　Mac 听写录音时向百炼北京业务空间流式转写，停录后先保存 WAV，再取得最终转写并保存原文，最后进入文本处理。其他语音模式在停录后提交整段音频。
 - **凭证与数据**　API Key 存入系统钥匙串，词典与历史保存在本机。音频默认临时保留，开启历史音频后才持久保存。
+
+### 百炼实时听写协议
+
+- 北京业务空间使用 `wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference` 和 `fun-asr-realtime`。发送 `run-task`，收到 `task-started` 后按序发送约 100 ms 的二进制 PCM（16 kHz、单声道、16 位小端）。停录后发送 `finish-task`，等待 `task-finished`。只收录 `sentence_end=true` 的连续句子，有未收尾的句子时整条流回退。 [WebSocket 接入](https://help.aliyun.com/zh/model-studio/fun-asr-realtime-websocket-api) [客户端事件](https://help.aliyun.com/zh/model-studio/fun-asr-client-events) [服务端事件](https://help.aliyun.com/zh/model-studio/fun-asr-server-events)
+- 个人词表使用 `payload.input.context` 中角色为 `user` 的单条 `input_text` 领域词表，最多 400 字符，只传正词。阿里云另提供需预先创建词表的 `parameters.vocabulary_id`。 [识别准确率与词表](https://help.aliyun.com/zh/model-studio/improve-asr-accuracy)
+- 官方实时音频表未限制该模型的总大小或时长。业务空间专属入口的请求超时为 3600 秒，应用提前 30 秒停录以留出收尾时间。心跳参数支持持续发送静音时维持连接，服务端可能在 23 秒内未收到消息时断开。北京默认额度为每分钟 1200 次和 200 路并发。 [音频规格](https://help.aliyun.com/zh/model-studio/real-time-speech-recognition-user-guide) [专属域名](https://help.aliyun.com/zh/model-studio/regions/) [错误码](https://help.aliyun.com/zh/model-studio/error-code-start) [限流](https://help.aliyun.com/zh/model-studio/rate-limit)
+- 建连失败、流断线、音频不连续或转写未收尾时，用完整 WAV 回退到 `qwen3-asr-flash`。该模型官方上限为 10 MB 和 5 分钟，应用对 Base64 和 JSON 请求体保留上传限制。超限时保留 WAV 并在面板提示。 [整段识别限制](https://help.aliyun.com/zh/model-studio/non-realtime-speech-recognition-user-guide)
+- 上述协议为官方支持范围。离线测试验证客户端收尾与回退，实际业务空间的模型权限、热词效果、长录音稳定性和真机延迟需在目标环境验证。
+
+Mac 智能整理在去掉首尾空白后从 1800 字符起分段，目标每段约 850 字符，同时最多处理 3 段。每段只附带相邻上一段原文的最后 160 字符。段落和列表按原顺序合并。任一段失败时保留原始转写供复制或重试。
 
 ## 项目结构
 

@@ -166,11 +166,35 @@ enum VoiceProcessing {
     static func recognize(_ audio: Data, client: Bailian, request: VoiceRequest, terms: [String],
                           timing: VoiceTiming?, persist: (String) throws -> String,
                           checkActive: (() throws -> Void)? = nil) async throws -> String {
+        try await recognize(client: client, request: request, terms: terms, timing: timing,
+                            loadAudio: { audio }, requireFinal: false, persist: persist, checkActive: checkActive)
+    }
+
+    @MainActor
+    static func recognize(client: Bailian, request: VoiceRequest, terms: [String], timing: VoiceTiming?,
+                          finalized: (() async throws -> String)? = nil, loadAudio: () throws -> Data,
+                          requireFinal: Bool = true, persist: (String) throws -> String,
+                          checkActive: (() throws -> Void)? = nil) async throws -> String {
         let transcript: String
         do {
             let start = ContinuousClock.now
             defer { timing?.recognized(since: start) }
-            transcript = try await client.transcribe(audio, terms: terms, languageHint: request.languageHint)
+            var streamed: String?
+            if let finalized {
+                do {
+                    streamed = try await finalized()
+                } catch {
+                    try Task.checkCancellation()
+                    try checkActive?()
+                    Diagnostics.record("voice_realtime_fallback")
+                }
+            }
+            if let streamed {
+                transcript = streamed
+            } else {
+                transcript = try await client.transcribe(loadAudio(), terms: terms, languageHint: request.languageHint,
+                                                          requireFinal: requireFinal)
+            }
         }
         try Task.checkCancellation()
         try checkActive?()
@@ -192,8 +216,16 @@ enum VoiceProcessing {
         defer { timing?.processed(since: start) }
         switch request.action {
         case .dictate:
+            #if os(macOS)
+            let input = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+            if input.count >= LongDictation.threshold {
+                return Output(text: try await client.polishLongDictation(input, style: request.style, terms: terms))
+            }
+            #else
+            let input = transcript
+            #endif
             do {
-                return Output(text: try await client.dictationText(transcript, style: request.style, smart: true,
+                return Output(text: try await client.dictationText(input, style: request.style, smart: true,
                                                                   terms: terms, manualRetry: manualRetry))
             } catch {
                 try Task.checkCancellation()

@@ -18,10 +18,11 @@ enum VoiceAction: String, Codable, CaseIterable, Identifiable, Sendable {
 enum VoiceError: LocalizedError {
     case setup, microphone, recording, emptyAudio, oversizedAudio, emptyResponse, invalidResponse
     case audioDownload
-    case service(Int), missingPrompts
+    case service(Int), missingPrompts, segmentLimit
 
     var errorDescription: String? {
         switch self {
+        case .segmentLimit: "原始转写的分段或整理结果超出处理限制。"
         case .missingPrompts: "应用的提示词资源缺失，请重新构建。"
         case .setup: "请在设置中填写北京地域的业务空间 ID 和 API Key。"
         case .microphone: "请在设置中授予麦克风权限。"
@@ -44,6 +45,7 @@ struct Bailian: Sendable {
     static let asrModel = "qwen3-asr-flash"
     static let speechModel = "qwen-audio-3.1-tts-flash"
     static let requestTimeout: TimeInterval = 90
+    static let maxAudioBase64Bytes = 9_899_999
     static let maxAudioDownloadBytes = 32 * 1024 * 1024
 
     struct SpeechVoice: Equatable, Sendable {
@@ -130,9 +132,34 @@ struct Bailian: Sendable {
         self.prompts = try PromptLibrary()
     }
 
-    func transcribe(_ audio: Data, terms: [String], languageHint: TranslationLanguage? = nil) async throws -> String {
+    #if os(macOS)
+    static func realtimeEndpoint(for workspace: String) -> URL? {
+        realtimeEndpoint(host: host(for: workspace))
+    }
+
+    private static func realtimeEndpoint(host: String?) -> URL? {
+        guard let host = host?.lowercased(),
+              host.wholeMatch(of: /[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cn-beijing\.maas\.aliyuncs\.com/) != nil else {
+            return nil
+        }
+        return URL(string: "wss://\(host)/api-ws/v1/inference")
+    }
+
+    func startRealtime(terms: [String], languageHint: TranslationLanguage?) -> RealtimeRecognition? {
+        guard let url = Self.realtimeEndpoint(host: endpoint.host) else { return nil }
+        var request = URLRequest(url: url)
+        request.setValue("Bearer " + apiKey, forHTTPHeaderField: "Authorization")
+        let socket = Self.session.webSocketTask(with: request)
+        socket.maximumMessageSize = 1_048_576
+        socket.resume()
+        return RealtimeRecognition(socket: socket, terms: terms, languageHint: languageHint)
+    }
+    #endif
+
+    func transcribe(_ audio: Data, terms: [String], languageHint: TranslationLanguage? = nil,
+                    requireFinal: Bool = false) async throws -> String {
+        guard audio.count <= Self.maxAudioBase64Bytes / 4 * 3 else { throw VoiceError.oversizedAudio }
         let encoded = audio.base64EncodedString()
-        guard encoded.utf8.count < 9_900_000 else { throw VoiceError.oversizedAudio }
         var messages: [[String: Any]] = []
         let terms = DictionaryTerms.recognitionTerms(terms)
         if !terms.isEmpty {
@@ -149,7 +176,7 @@ struct Bailian: Sendable {
         if let languageHint { options["language"] = languageHint.asrCode }
         return try await complete([
             "model": Self.asrModel, "messages": messages, "asr_options": options
-        ])
+        ], requireFinal: requireFinal)
     }
 
     static func shouldPolish(_ transcript: String, smart: Bool, manualRetry: Bool = false) -> Bool {
@@ -164,6 +191,18 @@ struct Bailian: Sendable {
         guard Self.shouldPolish(transcript, smart: smart, manualRetry: manualRetry) else { return transcript }
         return try await generate(DictionaryTerms.prompt(prompts.render(.polish, style: style), terms: terms), transcript)
     }
+
+    #if os(macOS)
+    func polishLongDictation(_ transcript: String, style: TextStyle, terms: [String]) async throws -> String {
+        let prompt = DictionaryTerms.prompt(prompts.renderPolishSegment(style: style), terms: terms)
+        return try await LongDictation.polish(transcript) { segment in
+            var input = ["original": segment.original]
+            if !segment.previousTail.isEmpty { input["previous_original_tail"] = segment.previousTail }
+            let data = try JSONEncoder().encode(input)
+            return try await generate(prompt, String(decoding: data, as: UTF8.self), requireFinal: true)
+        }
+    }
+    #endif
 
     func translate(_ transcript: String, to language: TranslationLanguage, style: TextStyle,
                    terms: [String] = []) async throws -> String {
@@ -250,22 +289,24 @@ struct Bailian: Sendable {
         return (bytes, url)
     }
 
-    private func generate(_ prompt: String, _ input: String, maxTokens: Int = 8192) async throws -> String {
+    private func generate(_ prompt: String, _ input: String, maxTokens: Int = 8192,
+                          requireFinal: Bool = false) async throws -> String {
         try await complete([
             "model": Self.textModel,
             "messages": [["role": "system", "content": prompt], ["role": "user", "content": input]],
             "max_tokens": maxTokens
-        ])
+        ], requireFinal: requireFinal)
     }
 
-    private func complete(_ payload: [String: Any]) async throws -> String {
+    private func complete(_ payload: [String: Any], requireFinal: Bool = false) async throws -> String {
         var payload = payload
         payload["stream"] = false
         let model = payload["model"] as? String ?? "unknown"
         let data = try await post(payload, url: endpoint, model: model)
         guard let decoded = try? JSONDecoder().decode(Completion.self, from: data),
               let choice = decoded.choices.first,
-              choice.finishReason != "length" else { throw VoiceError.invalidResponse }
+              choice.finishReason != "length",
+              !requireFinal || choice.finishReason == "stop" else { throw VoiceError.invalidResponse }
         guard let content = choice.message.content, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw VoiceError.emptyResponse
         }
@@ -301,7 +342,10 @@ struct Bailian: Sendable {
         request.setValue("Bearer " + apiKey, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if sse { request.setValue("enable", forHTTPHeaderField: "X-DashScope-SSE") }
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        let body = try JSONSerialization.data(withJSONObject: payload,
+                                              options: model == Self.asrModel ? [.withoutEscapingSlashes] : [])
+        if model == Self.asrModel, body.count > 10_000_000 { throw VoiceError.oversizedAudio }
+        request.httpBody = body
         let first = try await send(request, model: model)
         if first.status == 429 {
             try await Task.sleep(for: rateLimitDelay)
