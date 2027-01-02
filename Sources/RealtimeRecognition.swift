@@ -100,19 +100,23 @@ final class RealtimeRecognition: Sendable {
         case sent, recognized(String)
     }
 
+    private final class FinishSignal: Sendable {
+        let requested = Mutex(false)
+    }
+
     private static func transcribe(_ socket: any RecognitionSocket, id: String,
                                    packets: AsyncThrowingStream<Packet, Error>) async throws -> String {
-        let finishing = Mutex(false)
+        let finish = FinishSignal()
         return try await withThrowingTaskGroup(of: Exchange.self) { group in
             group.addTask {
                 try await sendAudio(packets, to: socket)
                 let command = try message("finish-task", id: id, payload: ["input": [:]])
-                finishing.withLock { $0 = true }
+                finish.requested.withLock { $0 = true }
                 try await socket.send(command)
                 return .sent
             }
             group.addTask {
-                let text = try await collect(from: socket, id: id) { finishing.withLock { $0 } }
+                let text = try await collect(from: socket, id: id, finish: finish)
                 return .recognized(text)
             }
             do {
@@ -145,7 +149,7 @@ final class RealtimeRecognition: Sendable {
     }
 
     private static func collect(from socket: any RecognitionSocket, id: String,
-                                isFinishing: () -> Bool) async throws -> String {
+                                finish: FinishSignal) async throws -> String {
         var transcript = ""
         var nextSentence = 1
         var hasPartial = false
@@ -165,7 +169,7 @@ final class RealtimeRecognition: Sendable {
                     nextSentence += 1
                 }
             case "task-finished":
-                guard isFinishing(), !hasPartial else { throw Failure.unfinished }
+                guard finish.requested.withLock({ $0 }), !hasPartial else { throw Failure.unfinished }
                 guard !transcript.isEmpty else { throw VoiceError.emptyResponse }
                 return transcript
             default:
