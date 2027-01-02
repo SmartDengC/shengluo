@@ -60,6 +60,7 @@ final class VoiceController: ObservableObject {
     let settings: Preferences
     let historyPlayback = HistoryTranslationPlayback()
     private let hotKeys = HotKeys()
+    private var recordingGesture = RecordingShortcutGesture()
     private let recording = Recording()
     private let corrections = CorrectionMonitor()
     private var registered: [VoiceAction: Shortcut] = [:]
@@ -118,11 +119,15 @@ final class VoiceController: ObservableObject {
                 self.report(VoiceError.recording)
             }
         }
-        hotKeys.onCommand = { [weak self] command in
+        hotKeys.onPress = { [weak self] command, timestamp in
             switch command {
-            case .voice(let action): self?.toggle(action)
+            case .voice(let action): self?.toggle(action, shortcutTimestamp: timestamp)
             case .cancel: self?.dismiss()
             }
+        }
+        hotKeys.onRelease = { [weak self] command, timestamp in
+            guard case .voice(let action) = command else { return }
+            self?.releaseShortcut(action, at: timestamp)
         }
         do { try hotKeys.start() } catch { shortcutError = error.localizedDescription }
         for action in VoiceAction.allCases {
@@ -177,6 +182,7 @@ final class VoiceController: ObservableObject {
             throw ShortcutConflict()
         }
         try hotKeys.register(.voice(action), shortcut: shortcut)
+        recordingGesture.reset(for: action)
         registered[action] = shortcut
         settings.setShortcut(shortcut, for: action)
         if registered.count == VoiceAction.allCases.count { shortcutError = nil }
@@ -207,11 +213,26 @@ final class VoiceController: ObservableObject {
         finishRecording(reason: .panelButton)
     }
 
-    func toggle(_ action: VoiceAction) {
+    private func releaseShortcut(_ action: VoiceAction, at timestamp: TimeInterval) {
+        switch recordingGesture.release(action, at: timestamp, enabled: settings.holdToTalk,
+                                        isRecording: recordingStarted != nil) {
+        case .stopRecording:
+            // Releasing a hold adds no key-down event to the WeChat window guard.
+            finishRecording(reason: .shortcut)
+        case .cancelStartup:
+            dismissSession()
+        case .continueRecording, nil:
+            break
+        }
+    }
+
+    func toggle(_ action: VoiceAction, shortcutTimestamp: TimeInterval? = nil) {
         if let activeAction {
             if action == activeAction, recordingStarted != nil {
                 target?.noteRecordingStoppedByShortcut()
                 finishRecording(reason: .shortcut)
+            } else if shortcutTimestamp != nil, settings.holdToTalk, action == recordingGesture.action {
+                dismissSession()
             }
             return
         }
@@ -265,6 +286,9 @@ final class VoiceController: ObservableObject {
         }
 
         activeAction = action
+        if let shortcutTimestamp {
+            recordingGesture.startedBy(action, at: shortcutTimestamp, enabled: settings.holdToTalk)
+        }
         let appStyle = settings.textStyle(for: frontmost?.bundleIdentifier)
         if !needsCopyFallback {
             request = VoiceRequest(
@@ -280,7 +304,7 @@ final class VoiceController: ObservableObject {
         let token = generation
         presentation = .busy("正在准备" + action.title, "按 Esc 取消")
         operation = Task { [weak self] in
-            guard let self else { return }
+            guard let self, self.generation == token else { return }
             var resolvedTarget = captured
             if needsCopyFallback {
                 resolvedTarget = await InputTarget.captureSelectionByCopy()
@@ -533,6 +557,7 @@ final class VoiceController: ObservableObject {
 
     private func finishRecording(reason: RecordingStopReason) {
         guard recordingStarted != nil, let request else { return }
+        recordingGesture.reset()
         recordingStarted = nil
         stopMetering()
         Diagnostics.record("input_recording_finished trigger=\(reason.rawValue)", trace: inputTrace)
@@ -761,6 +786,7 @@ final class VoiceController: ObservableObject {
 
     private func resetSession() {
         generation = UUID()
+        recordingGesture.reset()
         operation?.cancel()
         operation = nil
         activeTiming = nil
