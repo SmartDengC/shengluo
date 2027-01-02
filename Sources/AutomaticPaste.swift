@@ -67,8 +67,7 @@ enum AutomaticPaste {
     }
 
     static func perform(_ text: String, on pasteboard: NSPasteboard, protectedFocus: () -> Bool?,
-                        validate: () -> String?, isCurrent: () -> Bool = { true },
-                        blocked: (String) -> Void, dispatch: () -> Void,
+                        validate: () -> String?, blocked: (String) -> Void, dispatch: () -> Bool,
                         afterDispatch: () async -> Bool) async -> Bool {
         guard protectedFocus() != true else {
             blocked("protected_focus")
@@ -93,12 +92,11 @@ enum AutomaticPaste {
             return false
         }
         guard canDispatch(protectedFocus, validate: validate, blocked: blocked) else { return false }
-        guard !Task.isCancelled, isCurrent() else {
+        guard unchanged(pasteboard, since: temporaryCount, blocked: blocked) else { return false }
+        guard !Task.isCancelled, dispatch() else {
             blocked("target_unavailable_at_dispatch")
             return false
         }
-        guard unchanged(pasteboard, since: temporaryCount, blocked: blocked) else { return false }
-        dispatch()
         return await afterDispatch()
     }
 

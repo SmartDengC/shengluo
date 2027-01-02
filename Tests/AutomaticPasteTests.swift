@@ -19,7 +19,7 @@ final class AutomaticPasteTests: XCTestCase {
         var sent = false
         let inserted = await AutomaticPaste.perform("temporary", on: pasteboard, protectedFocus: { false },
                                                     validate: { nil }, blocked: { XCTFail($0) },
-                                                    dispatch: { sent = true }, afterDispatch: {
+                                                    dispatch: { sent = true; return true }, afterDispatch: {
             await Task.yield()
             XCTAssertTrue(sent)
             XCTAssertEqual(pasteboard.string(forType: .string), "temporary")
@@ -49,7 +49,7 @@ final class AutomaticPasteTests: XCTestCase {
         let inserted = await AutomaticPaste.perform("temporary", on: pasteboard, protectedFocus: { false },
                                                     validate: { nil },
                                                     blocked: { XCTAssertEqual($0, "clipboard_snapshot_unavailable") },
-                                                    dispatch: { XCTFail("Sent paste for unreadable marker") },
+                                                    dispatch: { XCTFail("Sent paste for unreadable marker"); return false },
                                                     afterDispatch: { XCTFail("Paste was dispatched"); return true })
         XCTAssertFalse(inserted)
         XCTAssertEqual(pasteboard.changeCount, count)
@@ -64,7 +64,7 @@ final class AutomaticPasteTests: XCTestCase {
 
         let inserted = await AutomaticPaste.perform("temporary", on: pasteboard, protectedFocus: { true },
                                                     validate: { nil }, blocked: { XCTAssertEqual($0, "protected_focus") },
-                                                    dispatch: { XCTFail("Sent paste to secure focus") },
+                                                    dispatch: { XCTFail("Sent paste to secure focus"); return false },
                                                     afterDispatch: { XCTFail("Paste was dispatched"); return true })
         XCTAssertFalse(inserted)
         XCTAssertEqual(pasteboard.changeCount, count)
@@ -76,7 +76,7 @@ final class AutomaticPasteTests: XCTestCase {
         var sent = false
         let inserted = await AutomaticPaste.perform("temporary", on: pasteboard, protectedFocus: { nil },
                                                     validate: { nil }, blocked: { XCTFail($0) },
-                                                    dispatch: { sent = true }, afterDispatch: { true })
+                                                    dispatch: { sent = true; return true }, afterDispatch: { true })
         XCTAssertTrue(inserted)
         XCTAssertTrue(sent)
         XCTAssertNil(pasteboard.string(forType: .string))
@@ -90,7 +90,7 @@ final class AutomaticPasteTests: XCTestCase {
         let inserted = await AutomaticPaste.perform("temporary", on: pasteboard, protectedFocus: {
             pasteboard.string(forType: .string) == "temporary"
         }, validate: { nil }, blocked: { XCTAssertEqual($0, "protected_focus") },
-           dispatch: { XCTFail("Sent paste after secure focus change") }, afterDispatch: { false })
+           dispatch: { XCTFail("Sent paste after secure focus change"); return false }, afterDispatch: { false })
         XCTAssertFalse(inserted)
         XCTAssertEqual(pasteboard.string(forType: .string), "original")
         XCTAssertEqual(pasteboard.data(forType: transient), Data())
@@ -106,7 +106,7 @@ final class AutomaticPasteTests: XCTestCase {
             self.copyNewContent(to: pasteboard)
             return nil
         }, blocked: { XCTAssertEqual($0, "clipboard_changed") },
-           dispatch: { XCTFail("Sent paste after clipboard changed") }, afterDispatch: { false })
+           dispatch: { XCTFail("Sent paste after clipboard changed"); return false }, afterDispatch: { false })
         XCTAssertFalse(inserted)
         XCTAssertEqual(pasteboard.string(forType: .string), "new")
         XCTAssertNil(pasteboard.data(forType: transient))
@@ -118,9 +118,9 @@ final class AutomaticPasteTests: XCTestCase {
         XCTAssertTrue(pasteboard.setString("original", forType: .string))
 
         let inserted = await AutomaticPaste.perform("temporary", on: pasteboard, protectedFocus: { nil },
-                                                    validate: { nil }, isCurrent: { false },
+                                                    validate: { nil },
                                                     blocked: { XCTAssertEqual($0, "target_unavailable_at_dispatch") },
-                                                    dispatch: { XCTFail("Sent paste after target changed") },
+                                                    dispatch: { false },
                                                     afterDispatch: { false })
         XCTAssertFalse(inserted)
         XCTAssertEqual(pasteboard.string(forType: .string), "original")
@@ -135,7 +135,7 @@ final class AutomaticPasteTests: XCTestCase {
             if pasteboard.string(forType: .string) == "temporary" { self.copyNewContent(to: pasteboard) }
             return nil
         }, blocked: { XCTAssertEqual($0, "clipboard_changed") },
-           dispatch: { XCTFail("Sent paste with another writer's contents") }, afterDispatch: { false })
+           dispatch: { XCTFail("Sent paste with another writer's contents"); return false }, afterDispatch: { false })
         XCTAssertFalse(inserted)
         XCTAssertEqual(pasteboard.string(forType: .string), "new")
         XCTAssertNil(pasteboard.data(forType: generated))
@@ -148,7 +148,7 @@ final class AutomaticPasteTests: XCTestCase {
 
         let inserted = await AutomaticPaste.perform("temporary", on: pasteboard, protectedFocus: { false },
                                                     validate: { nil }, blocked: { XCTFail($0) },
-                                                    dispatch: {}, afterDispatch: {
+                                                    dispatch: { true }, afterDispatch: {
             await Task.yield()
             self.copyNewContent(to: pasteboard)
             return true
